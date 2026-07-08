@@ -256,7 +256,7 @@ class Action extends \Typecho\Widget
         $db = Db::get();
         $select = $db->select('c.cid', 'c.title', 'c.created', 'c.authorId', 'f.str_value')
             ->from('table.contents as c')
-            ->leftJoin('table.fields as f', 'c.cid = f.cid AND f.name = \'seo_description_llm\'')
+            ->join('table.fields as f', 'c.cid = f.cid AND f.name = \'seo_description_llm\'', Db::LEFT_JOIN)
             ->where('c.type = ?', 'post')
             ->where('c.status = ?', 'publish')
             ->order('c.created', 'DESC')
@@ -336,6 +336,10 @@ class Action extends \Typecho\Widget
 
     private function pluginOptions(): object
     {
-        return Helper::options()->plugin('LLMSEOTagMeta');
+        try {
+            return Helper::options()->plugin('LLMSEOTagMeta');
+        } catch (\Throwable $e) {
+            return new \stdClass();
+        }
     }
 }

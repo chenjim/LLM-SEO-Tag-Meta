@@ -6,12 +6,20 @@
  */
 
 $pageTitle = _t('LLM SEO Tag Meta');
-include 'header.php';
+if (!isset($menu->title)) {
+    $menu->title = $pageTitle;
+}
+include_once __TYPECHO_ROOT_DIR__ . '/admin/header.php';
+include_once __TYPECHO_ROOT_DIR__ . '/admin/menu.php';
+
+$assetsUrl = rtrim(\Utils\Helper::options()->pluginUrl, '/') . '/LLMSEOTagMeta/assets';
+echo '<link rel="stylesheet" type="text/css" href="' . $assetsUrl . '/admin.css" />';
+echo '<script src="' . $assetsUrl . '/admin.js"></script>';
 
 $options = \Utils\Helper::options()->plugin('LLMSEOTagMeta');
 $actionUrl = rtrim(\Utils\Helper::options()->index, '/') . '/action/llm-seo-tag-meta';
 $token = \Utils\Helper::security()->getToken('llm-seo-tag-meta');
-$initialStats = \TypechoPlugin\LLMSEOTagMeta\TaskService::getStats();
+$initialStats = @\TypechoPlugin\LLMSEOTagMeta\TaskService::getStats();
 ?>
 
 <script type="text/javascript">
@@ -104,7 +112,7 @@ window.LLMSEOTagMeta = {
         <div id="llm-seo-tab-meta" class="llm-seo-panel">
             <div class="llm-seo-actions">
                 <label>
-                    <?php _e('筛选'); ?:
+                    <?php _e('筛选'); ?>:
                     <select id="llm-seo-meta-filter">
                         <option value="all"><?php _e('全部'); ?></option>
                         <option value="no"><?php _e('无描述'); ?></option>
@@ -140,4 +148,4 @@ window.LLMSEOTagMeta = {
     </div>
 </div>
 
-<?php include 'footer.php'; ?>
+<?php include __TYPECHO_ROOT_DIR__ . '/admin/footer.php'; ?>

@@ -1,0 +1,289 @@
+#!/usr/bin/env php
+<?php
+/**
+ * LLMSEOTagMeta 集成测试脚本
+ * 在 Docker 容器内运行：docker compose exec -T typecho php /tmp/test_plugin.php
+ */
+
+$pass = 0;
+$fail = 0;
+
+function test(string $name, callable $fn): void
+{
+    global $pass, $fail;
+    try {
+        $fn();
+        echo "  PASS: $name\n";
+        $pass++;
+    } catch (Throwable $e) {
+        echo "  FAIL: $name - " . $e->getMessage() . "\n";
+        $fail++;
+    }
+}
+
+function assertEq($expected, $actual, string $msg = ''): void
+{
+    if ($expected !== $actual) {
+        throw new RuntimeException($msg ?: "expected $expected, got " . var_export($actual, true));
+    }
+}
+
+function assertNull($val, string $msg = ''): void
+{
+    if ($val !== null) {
+        throw new RuntimeException($msg ?: "expected null, got " . var_export($val, true));
+    }
+}
+
+function assertTrue($val, string $msg = ''): void
+{
+    if (!$val) {
+        throw new RuntimeException($msg ?: "expected true, got false");
+    }
+}
+
+function assertFalse($val, string $msg = ''): void
+{
+    if ($val) {
+        throw new RuntimeException($msg ?: "expected false, got true");
+    }
+}
+
+// ============ Bootstrap Typecho ============
+define('__TYPECHO_ROOT_DIR__', '/app');
+define('__TYPECHO_PLUGIN_DIR__', '/usr/plugins');
+
+require '/app/var/Typecho/Common.php';
+require '/app/config.inc.php';
+
+$pluginDir = '/app/usr/plugins/LLMSEOTagMeta';
+
+echo "=== LLMSEOTagMeta 集成测试 ===\n\n";
+
+// ============ 1. 语法检查 ============
+echo "--- 1. PHP Syntax ---\n";
+$files = glob($pluginDir . '/*.php') + glob($pluginDir . '/lib/*.php');
+foreach ($files as $f) {
+    $name = basename($f);
+    test("$name syntax", function () use ($f) {
+        $output = [];
+        $rc = 0;
+        exec("php -l " . escapeshellarg($f) . " 2>&1", $output, $rc);
+        assertEq(0, $rc, implode("\n", $output));
+    });
+}
+
+// ============ 2. 插件类加载 ============
+echo "\n--- 2. Plugin Class ---\n";
+require $pluginDir . '/Plugin.php';
+
+test('Plugin class exists', function () {
+    assertTrue(class_exists('TypechoPlugin\LLMSEOTagMeta\Plugin'));
+});
+
+test('Plugin implements PluginInterface', function () {
+    $ref = new ReflectionClass('TypechoPlugin\LLMSEOTagMeta\Plugin');
+    assertTrue($ref->implementsInterface('Typecho\Plugin\PluginInterface'));
+});
+
+$requiredMethods = ['activate', 'deactivate', 'config', 'personalConfig'];
+foreach ($requiredMethods as $method) {
+    test("Plugin::$method exists and is static public", function () use ($method) {
+        $ref = new ReflectionMethod('TypechoPlugin\LLMSEOTagMeta\Plugin', $method);
+        assertTrue($ref->isStatic(), "$method not static");
+        assertTrue($ref->isPublic(), "$method not public");
+    });
+}
+
+// ============ 3. Config 表单 ============
+echo "\n--- 3. Config Form ---\n";
+test('config() creates form without error', function () {
+    $form = new Typecho\Widget\Helper\Form('/test', 'post');
+    TypechoPlugin\LLMSEOTagMeta\Plugin::config($form);
+});
+
+test('config() has all required fields', function () {
+    $form = new Typecho\Widget\Helper\Form('/test', 'post');
+    TypechoPlugin\LLMSEOTagMeta\Plugin::config($form);
+    $required = ['api_endpoint', 'api_key', 'model', 'timeout', 'connect_timeout',
+        'meta_mode', 'meta_max_tokens', 'meta_temperature', 'meta_min_chars', 'meta_async',
+        'tag_range', 'tag_batch_size', 'tag_max_tokens', 'tag_temperature',
+        'tag_content_chars', 'meta_content_chars'];
+    foreach ($required as $key) {
+        $input = $form->getInput($key);
+        assertTrue($input !== null, "missing field: $key");
+    }
+});
+
+// ============ 4. Lib 类加载 ============
+echo "\n--- 4. Lib Classes ---\n";
+$libFiles = ['ContentCleaner', 'JsonHelper', 'LLMClient', 'MetaDescService', 'TagService', 'TaskService'];
+foreach ($libFiles as $name) {
+    test("$name class exists", function () use ($name) {
+        assertTrue(class_exists("TypechoPlugin\LLMSEOTagMeta\\$name"));
+    });
+}
+
+// ============ 5. ContentCleaner ============
+echo "\n--- 5. ContentCleaner ---\n";
+test('clean removes script tags', function () {
+    $input = 'text <script>alert(1)</script> more';
+    $result = TypechoPlugin\LLMSEOTagMeta\ContentCleaner::clean($input);
+    assertEq('text more', $result);
+});
+
+test('clean removes HTML and normalizes whitespace', function () {
+    $input = "  <p>hello</p>\n\n  <b>world</b>  ";
+    $result = TypechoPlugin\LLMSEOTagMeta\ContentCleaner::clean($input);
+    assertEq('hello world', $result);
+});
+
+test('excerpt truncates correctly', function () {
+    $input = '一二三四五六七八九十';
+    $result = TypechoPlugin\LLMSEOTagMeta\ContentCleaner::excerpt($input, 5);
+    assertEq('一二三四五', $result);
+});
+
+test('clean handles empty input', function () {
+    assertEq('', TypechoPlugin\LLMSEOTagMeta\ContentCleaner::clean(''));
+});
+
+// ============ 6. JsonHelper ============
+echo "\n--- 6. JsonHelper ---\n";
+test('extract standard JSON', function () {
+    $result = TypechoPlugin\LLMSEOTagMeta\JsonHelper::extract('{"tags":["a"],"quality":"high"}');
+    assertEq('a', $result['tags'][0]);
+    assertEq('high', $result['quality']);
+});
+
+test('extract JSON from markdown code block', function () {
+    $input = "```json\n{\"tags\":[\"a\"],\"quality\":\"medium\"}\n```";
+    $result = TypechoPlugin\LLMSEOTagMeta\JsonHelper::extract($input);
+    assertEq('a', $result['tags'][0]);
+});
+
+test('extract JSON with trailing comma', function () {
+    $result = TypechoPlugin\LLMSEOTagMeta\JsonHelper::extract('{"tags":["a","b",],"quality":"low",}');
+    assertEq('a', $result['tags'][0]);
+    assertEq('b', $result['tags'][1]);
+    assertEq('low', $result['quality']);
+});
+
+test('extract returns null for invalid input', function () {
+    assertNull(TypechoPlugin\LLMSEOTagMeta\JsonHelper::extract('not json'));
+});
+
+// ============ 7. LLMClient (standalone) ============
+echo "\n--- 7. LLMClient ---\n";
+test('chat with empty API key returns error', function () {
+    $client = new TypechoPlugin\LLMSEOTagMeta\LLMClient([
+        'api_endpoint' => 'https://api.example.com/v1/chat/completions',
+        'api_key' => '',
+        'model' => 'test',
+    ]);
+    $result = $client->chat([['role' => 'user', 'content' => 'hi']]);
+    assertFalse($result['ok']);
+    assertTrue(!empty($result['error']));
+});
+
+test('chat with invalid endpoint returns error', function () {
+    $client = new TypechoPlugin\LLMSEOTagMeta\LLMClient([
+        'api_endpoint' => 'http://insecure.com/v1/chat/completions',
+        'api_key' => 'sk-test',
+        'model' => 'test',
+    ]);
+    $result = $client->chat([['role' => 'user', 'content' => 'hi']]);
+    assertFalse($result['ok']);
+});
+
+// ============ 8. LLMClient real API ============
+echo "\n--- 8. LLMClient Real API ---\n";
+$apiKey = getenv('LLM_API_KEY') ?: '';
+$apiEndpoint = getenv('LLM_API_ENDPOINT') ?: 'https://api.deepseek.com/v1/chat/completions';
+$model = getenv('LLM_MODEL') ?: 'deepseek-chat';
+
+if ($apiKey) {
+    test('real API call returns OK', function () use ($apiKey, $apiEndpoint, $model) {
+        $client = new TypechoPlugin\LLMSEOTagMeta\LLMClient([
+            'api_endpoint' => $apiEndpoint,
+            'api_key' => $apiKey,
+            'model' => $model,
+            'timeout' => 15,
+            'connect_timeout' => 10,
+        ]);
+        $result = $client->chat(
+            [['role' => 'user', 'content' => 'Reply exactly: OK']],
+            ['max_tokens' => 20, 'temperature' => 0]
+        );
+        assertTrue($result['ok'], $result['error'] ?? 'no error message');
+        assertTrue(!empty($result['content']));
+    });
+} else {
+    echo "  SKIP: real API test (set LLM_API_KEY env to enable)\n";
+}
+
+// ============ 9. TaskService DB ============
+echo "\n--- 9. TaskService ---\n";
+$db = Typecho\Db::get();
+$prefix = $db->getPrefix();
+
+// Ensure status table exists
+test('status table can be created', function () use ($db, $prefix) {
+    $sql = "CREATE TABLE IF NOT EXISTS `{$prefix}seo_tag_meta_status` (
+        `cid` INTEGER NOT NULL,
+        `tag_status` VARCHAR(16) NOT NULL DEFAULT 'pending',
+        `tag_quality` VARCHAR(8) DEFAULT NULL,
+        `tag_reason` TEXT DEFAULT NULL,
+        `tag_updated_at` INTEGER DEFAULT NULL,
+        `meta_status` VARCHAR(16) NOT NULL DEFAULT 'pending',
+        `meta_reason` TEXT DEFAULT NULL,
+        `meta_updated_at` INTEGER DEFAULT NULL,
+        `created_at` INTEGER NOT NULL DEFAULT 0,
+        `updated_at` INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (`cid`)
+    )";
+    $db->query($sql);
+});
+
+test('TaskService::ensurePost', function () use ($db) {
+    // Use a test cid that should not exist
+    $testCid = 999999;
+    TypechoPlugin\LLMSEOTagMeta\TaskService::ensurePost($testCid);
+    // Second call should not error
+    TypechoPlugin\LLMSEOTagMeta\TaskService::ensurePost($testCid);
+});
+
+test('TaskService::updateTagStatus and reset', function () use ($db) {
+    $testCid = 999998;
+    TypechoPlugin\LLMSEOTagMeta\TaskService::ensurePost($testCid);
+    TypechoPlugin\LLMSEOTagMeta\TaskService::updateTagStatus($testCid, 'done', 'high', 'good');
+    TypechoPlugin\LLMSEOTagMeta\TaskService::resetTagStatus();
+});
+
+test('TaskService::getStats returns correct structure', function () {
+    $stats = TypechoPlugin\LLMSEOTagMeta\TaskService::getStats();
+    assertTrue(isset($stats['total_posts']), 'missing total_posts');
+    assertTrue(isset($stats['tag_pending']), 'missing tag_pending');
+    assertTrue(isset($stats['tag_done']), 'missing tag_done');
+    assertTrue(isset($stats['meta_pending']), 'missing meta_pending');
+    assertTrue(isset($stats['tags_total']), 'missing tags_total');
+});
+
+test('TaskService::getPending returns array', function () {
+    $result = TypechoPlugin\LLMSEOTagMeta\TaskService::getPending('tag', 10);
+    assertTrue(is_array($result));
+});
+
+// Cleanup test data
+$db->query($db->delete('table.seo_tag_meta_status')->where('cid > 999990'));
+
+// ============ 10. Plugin activation ============
+echo "\n--- 10. Plugin Activation ---\n";
+test('activate() runs without error', function () {
+    $msg = TypechoPlugin\LLMSEOTagMeta\Plugin::activate();
+    assertTrue(is_string($msg), 'activate should return string message');
+});
+
+// ============ Summary ============
+echo "\n=== 结果: $pass pass, $fail fail ===\n";
+exit($fail > 0 ? 1 : 0);

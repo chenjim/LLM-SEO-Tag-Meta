@@ -44,7 +44,12 @@ if (!$action || !$cid) {
     exit(1);
 }
 
-$options = \Utils\Helper::options()->plugin('LLMSEOTagMeta');
+try {
+    $options = \Utils\Helper::options()->plugin('LLMSEOTagMeta');
+} catch (\Throwable $e) {
+    error_log('[LLMSEOTagMeta Worker] 无法加载配置: ' . $e->getMessage());
+    $options = new \stdClass();
+}
 
 switch ($action) {
     case 'generate_meta':

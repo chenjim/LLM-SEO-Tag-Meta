@@ -3,16 +3,16 @@
  * LLM SEO Tag Meta - 插件入口
  *
  * @package LLMSEOTagMeta
- * @author AI
- * @version 0.1.0
- * @link https://github.com/anomalyco/opencode
+ * @author chenjim
+ * @version 1.0.0
+ * @link https://gitee.com/chenjim/LLM-SEO-Tag-Meta
  */
 
 namespace TypechoPlugin\LLMSEOTagMeta;
 
 use Typecho\Common;
 use Typecho\Db;
-use Typecho\Plugin\Interface as PluginInterface;
+use Typecho\Plugin\PluginInterface;
 use Typecho\Widget;
 use Typecho\Widget\Helper\Form;
 use Utils\Helper;
@@ -36,7 +36,7 @@ class Plugin implements PluginInterface
     public static function activate(): string
     {
         Helper::addPanel(
-            6,
+            1,
             'LLMSEOTagMeta/panel.php',
             _t('LLM SEO Tag Meta'),
             _t('AI 标签增强与 SEO 描述生成'),
@@ -60,7 +60,7 @@ class Plugin implements PluginInterface
             'injectHeaderDescription'
         ];
 
-        \Typecho\Plugin::factory('admin/header')->header = [
+        \Typecho\Plugin::factory('admin/header.php')->header = [
             __CLASS__,
             'injectAdminAssets'
         ];
@@ -72,6 +72,8 @@ class Plugin implements PluginInterface
 
         self::createStatusTable();
 
+        self::initDefaultConfig();
+
         return _t('插件已启用，请配置 API 信息');
     }
 
@@ -80,7 +82,7 @@ class Plugin implements PluginInterface
      */
     public static function deactivate(): void
     {
-        Helper::removePanel(6, 'LLMSEOTagMeta/panel.php');
+        Helper::removePanel(1, 'LLMSEOTagMeta/panel.php');
         Helper::removeAction('llm-seo-tag-meta');
     }
 
@@ -91,35 +93,42 @@ class Plugin implements PluginInterface
      */
     public static function config(Form $form): void
     {
+        self::initDefaultConfig();
+        $cfg = self::defaultConfig();
+
+        self::addSection($form, _t('API 配置'));
+
         $apiEndpoint = new Form\Element\Text(
             'api_endpoint',
             null,
             'https://api.deepseek.com/v1/chat/completions',
             _t('API Endpoint'),
-            _t('OpenAI 兼容 Chat Completions 完整 endpoint')
+            _t('OpenAI 兼容 Chat Completions 完整 endpoint,例如 https://api.deepseek.com/v1/chat/completions')
         );
         $form->addInput($apiEndpoint->addRule('url', _t('请输入有效的 URL')));
 
-        $apiKey = new Form\Element\Password(
+        $apiKey = new Form\Element\Text(
             'api_key',
             null,
             null,
-            _t('API Key')
+            _t('API Key'),
+            _t('必填。从 LLM 服务商获取的 API Key')
         );
         $form->addInput($apiKey);
 
         $model = new Form\Element\Text(
             'model',
             null,
-            'deepseek-v4-flash',
-            _t('模型名')
+            $cfg['model'],
+            _t('模型名'),
+            _t('使用的 LLM 模型名，需与 API Endpoint 匹配')
         );
         $form->addInput($model->addRule('required', _t('模型名不能为空')));
 
         $timeout = new Form\Element\Text(
             'timeout',
             null,
-            '15',
+            $cfg['timeout'],
             _t('请求总超时（秒）'),
             _t('批量/手动请求超时；发布时同步建议 ≤ 5 秒或开启异步')
         );
@@ -128,31 +137,27 @@ class Plugin implements PluginInterface
         $connectTimeout = new Form\Element\Text(
             'connect_timeout',
             null,
-            '10',
-            _t('连接超时（秒）')
+            $cfg['connect_timeout'],
+            _t('连接超时（秒）'),
+            _t('建立 TCP 连接的超时时间，单位秒')
         );
         $form->addInput($connectTimeout->addRule('isInteger', _t('必须是整数')));
+
+        self::addSection($form, _t('Meta 描述设置'));
 
         $metaRetryCount = new Form\Element\Text(
             'meta_retry_count',
             null,
-            '1',
-            _t('Meta 描述重试次数')
+            $cfg['meta_retry_count'],
+            _t('Meta 描述重试次数'),
+            _t('LLM 调用失败后的重试次数。失败场景：限流/5xx/网络错误')
         );
         $form->addInput($metaRetryCount->addRule('isInteger', _t('必须是整数')));
-
-        $tagRetryCount = new Form\Element\Text(
-            'tag_retry_count',
-            null,
-            '2',
-            _t('标签增强重试次数')
-        );
-        $form->addInput($tagRetryCount->addRule('isInteger', _t('必须是整数')));
 
         $metaMode = new Form\Element\Radio(
             'meta_mode',
             ['auto' => _t('发布时自动生成'), 'manual' => _t('仅手动')],
-            'manual',
+            $cfg['meta_mode'],
             _t('Meta 描述触发模式')
         );
         $form->addInput($metaMode);
@@ -169,34 +174,39 @@ class Plugin implements PluginInterface
         $metaMaxTokens = new Form\Element\Text(
             'meta_max_tokens',
             null,
-            '300',
-            _t('Meta 描述 max_tokens')
+            $cfg['meta_max_tokens'],
+            _t('Meta 描述 max_tokens'),
+            _t('每次调用允许生成的最大 token 数。150-160 字中文约需 300')
         );
         $form->addInput($metaMaxTokens->addRule('isInteger', _t('必须是整数')));
 
         $metaTemperature = new Form\Element\Text(
             'meta_temperature',
             null,
-            '0.7',
-            _t('Meta 描述 temperature')
+            $cfg['meta_temperature'],
+            _t('Meta 描述 temperature'),
+            _t('生成创意度，0-2。0 最确定，2 最随机。建议 0.5-0.8')
         );
         $form->addInput($metaTemperature->addRule('isFloat', _t('必须是数值')));
 
         $metaMinChars = new Form\Element\Text(
             'meta_min_chars',
             null,
-            '30',
-            _t('Meta 描述最小有效长度')
+            $cfg['meta_min_chars'],
+            _t('Meta 描述最小有效长度'),
+            _t('生成结果低于此长度则丢弃，避免过短的无意义描述')
         );
         $form->addInput($metaMinChars->addRule('isInteger', _t('必须是整数')));
 
         $metaAsync = new Form\Element\Radio(
             'meta_async',
             ['0' => _t('同步'), '1' => _t('异步子进程')],
-            '0',
+            $cfg['meta_async'],
             _t('发布时 Meta 生成模式')
         );
         $form->addInput($metaAsync);
+
+        self::addSection($form, _t('标签增强设置'));
 
         $tagPrompt = new Form\Element\Textarea(
             'tag_prompt',
@@ -207,67 +217,86 @@ class Plugin implements PluginInterface
         );
         $form->addInput($tagPrompt);
 
+        $tagRetryCount = new Form\Element\Text(
+            'tag_retry_count',
+            null,
+            $cfg['tag_retry_count'],
+            _t('标签增强重试次数'),
+            _t('LLM 调用失败后的重试次数。标签增强对质量要求高，默认 2 次')
+        );
+        $form->addInput($tagRetryCount->addRule('isInteger', _t('必须是整数')));
+
         $tagRange = new Form\Element\Text(
             'tag_range',
             null,
-            '4-7',
-            _t('标签数量范围')
+            $cfg['tag_range'],
+            _t('标签数量范围'),
+            _t('格式 min-max，如 4-7 表示最少 4 个最多 7 个')
         );
         $form->addInput($tagRange->addRule('required', _t('不能为空')));
 
         $tagBatchSize = new Form\Element\Text(
             'tag_batch_size',
             null,
-            '2',
-            _t('标签增强每轮处理篇数')
+            $cfg['tag_batch_size'],
+            _t('标签增强每轮篇数'),
+            _t('一次AJAX请求处理的文章数。默认2，推荐1~3。值越小单次越快、不易超时；值越大总轮数越少，但单次响应变慢。')
         );
         $form->addInput($tagBatchSize->addRule('isInteger', _t('必须是整数')));
 
         $tagMaxTokens = new Form\Element\Text(
             'tag_max_tokens',
             null,
-            '4096',
-            _t('标签增强 max_tokens')
+            $cfg['tag_max_tokens'],
+            _t('标签增强 max_tokens'),
+            _t('标签返回包含 JSON，建议 2048-8192')
         );
         $form->addInput($tagMaxTokens->addRule('isInteger', _t('必须是整数')));
 
         $tagTemperature = new Form\Element\Text(
             'tag_temperature',
             null,
-            '0.1',
-            _t('标签增强 temperature')
+            $cfg['tag_temperature'],
+            _t('标签增强 temperature'),
+            _t('标签推荐应尽量确定，建议 0-0.3')
         );
         $form->addInput($tagTemperature->addRule('isFloat', _t('必须是数值')));
 
         $tagContentChars = new Form\Element\Text(
             'tag_content_chars',
             null,
-            '1500',
-            _t('标签增强正文截取长度')
+            $cfg['tag_content_chars'],
+            _t('标签增强正文截取长度'),
+            _t('传给 LLM 的文章正文字数上限。取前 N 字用于标签分析')
         );
         $form->addInput($tagContentChars->addRule('isInteger', _t('必须是整数')));
+
+        self::addSection($form, _t('批量任务设置'));
 
         $metaBatchConcurrency = new Form\Element\Text(
             'meta_batch_concurrency',
             null,
-            '3',
-            _t('Meta 批量生成最大并发')
+            $cfg['meta_batch_concurrency'],
+            _t('Meta 批量生成最大并发'),
+            _t('批量 Meta 生成时同时发起的请求数。太大可能触发限流')
         );
         $form->addInput($metaBatchConcurrency->addRule('isInteger', _t('必须是整数')));
 
         $batchIntervalMs = new Form\Element\Text(
             'batch_interval_ms',
             null,
-            '800',
-            _t('批量请求启动间隔（毫秒）')
+            $cfg['batch_interval_ms'],
+            _t('批量请求启动间隔（毫秒）'),
+            _t('批量请求之间的启动间隔，单位毫秒。防止请求队列堆积')
         );
         $form->addInput($batchIntervalMs->addRule('isInteger', _t('必须是整数')));
 
         $metaContentChars = new Form\Element\Text(
             'meta_content_chars',
             null,
-            '500',
-            _t('Meta 描述正文截取长度')
+            $cfg['meta_content_chars'],
+            _t('Meta 描述正文截取长度'),
+            _t('传给 LLM 的文章正文字数上限。取前 N 字用于生成描述')
         );
         $form->addInput($metaContentChars->addRule('isInteger', _t('必须是整数')));
     }
@@ -451,11 +480,12 @@ class Plugin implements PluginInterface
     /**
      * 注入后台公共资源
      */
-    public static function injectAdminAssets(): void
+    public static function injectAdminAssets(string $header): string
     {
         $url = Helper::options()->pluginUrl . '/LLMSEOTagMeta/assets';
-        echo '<link rel="stylesheet" type="text/css" href="' . $url . '/admin.css" />' . "\n";
-        echo '<script src="' . $url . '/admin.js"></script>' . "\n";
+        $header .= "\n" . '<link rel="stylesheet" type="text/css" href="' . $url . '/admin.css" />';
+        $header .= "\n" . '<script src="' . $url . '/admin.js"></script>';
+        return $header;
     }
 
     /**
@@ -466,19 +496,94 @@ class Plugin implements PluginInterface
         $db = Db::get();
         $prefix = $db->getPrefix();
         $sql = "CREATE TABLE IF NOT EXISTS `{$prefix}seo_tag_meta_status` (
-            `cid` INT(10) UNSIGNED NOT NULL,
+            `cid` INTEGER NOT NULL,
             `tag_status` VARCHAR(16) NOT NULL DEFAULT 'pending',
             `tag_quality` VARCHAR(8) DEFAULT NULL,
             `tag_reason` TEXT DEFAULT NULL,
-            `tag_updated_at` INT(10) UNSIGNED DEFAULT NULL,
+            `tag_updated_at` INTEGER DEFAULT NULL,
             `meta_status` VARCHAR(16) NOT NULL DEFAULT 'pending',
             `meta_reason` TEXT DEFAULT NULL,
-            `meta_updated_at` INT(10) UNSIGNED DEFAULT NULL,
-            `created_at` INT(10) UNSIGNED NOT NULL DEFAULT 0,
-            `updated_at` INT(10) UNSIGNED NOT NULL DEFAULT 0,
+            `meta_updated_at` INTEGER DEFAULT NULL,
+            `created_at` INTEGER NOT NULL DEFAULT 0,
+            `updated_at` INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (`cid`)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
+        );";
         $db->query($sql);
+    }
+
+    /**
+     * 添加分组标题
+     */
+    private static function addSection(Form $form, string $title): void
+    {
+        $item = new \Typecho\Widget\Helper\Layout();
+        $item->html('<hr style="margin:20px 0 10px;border:none;border-top:2px solid #467b96">'
+            . '<h3 style="margin:0 0 10px;font-size:14px;color:#467b96">'
+            . htmlspecialchars($title) . '</h3>');
+        $form->addItem($item);
+    }
+
+    /**
+     * 安全获取插件配置，配置不存在时返回空对象而非抛异常
+     */
+    private static function pluginOptions(): object
+    {
+        try {
+        $options = Helper::options()->plugin('LLMSEOTagMeta');
+            return is_object($options) ? $options : new \stdClass();
+        } catch (\Throwable $e) {
+            return new \stdClass();
+        }
+    }
+
+    /**
+     * 激活时初始化默认配置（防 Typecho 因配置不存在而抛 500）
+     */
+    private static function initDefaultConfig(): void
+    {
+        $db = Db::get();
+        $row = $db->fetchRow($db->select()->from('table.options')
+            ->where('name = ?', 'plugin:LLMSEOTagMeta')
+            ->where('user = ?', 0));
+
+        if (!empty($row)) {
+            return;
+        }
+
+        $db->query($db->insert('table.options')->rows([
+            'name' => 'plugin:LLMSEOTagMeta',
+            'user' => 0,
+            'value' => json_encode(self::defaultConfig()),
+        ]));
+    }
+
+    /**
+     * 默认配置值（单一来源）
+     */
+    private static function defaultConfig(): array
+    {
+        return [
+            'api_endpoint' => 'https://api.deepseek.com/v1/chat/completions',
+            'api_key' => '',
+            'model' => 'deepseek-v4-flash',
+            'timeout' => '30',
+            'connect_timeout' => '5',
+            'meta_retry_count' => '1',
+            'tag_retry_count' => '2',
+            'meta_mode' => 'auto',
+            'meta_max_tokens' => '300',
+            'meta_temperature' => '0.7',
+            'meta_min_chars' => '30',
+            'meta_async' => '1',
+            'tag_range' => '4-7',
+            'tag_batch_size' => '2',
+            'tag_max_tokens' => '4096',
+            'tag_temperature' => '0.1',
+            'tag_content_chars' => '5000',
+            'meta_batch_concurrency' => '3',
+            'batch_interval_ms' => '800',
+            'meta_content_chars' => '5000',
+        ];
     }
 
     /**

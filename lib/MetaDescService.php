@@ -22,7 +22,11 @@ class MetaDescService
     public function __construct(?object $options = null)
     {
         if ($options === null) {
-            $options = Helper::options()->plugin('LLMSEOTagMeta');
+            try {
+                $options = Helper::options()->plugin('LLMSEOTagMeta');
+            } catch (\Throwable $e) {
+                $options = new \stdClass();
+            }
         }
         $this->options = is_object($options) ? $options : new \stdClass();
     }

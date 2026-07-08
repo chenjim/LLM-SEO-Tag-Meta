@@ -21,7 +21,11 @@ class LLMClient
 
     public static function fromOptions(): self
     {
-        $options = Helper::options()->plugin('LLMSEOTagMeta');
+        try {
+            $options = Helper::options()->plugin('LLMSEOTagMeta');
+        } catch (\Throwable $e) {
+            $options = new \stdClass();
+        }
         if (empty($options)) {
             $options = new \stdClass();
         }
