@@ -106,6 +106,27 @@ class TaskService
         );
         $totalPosts = (int)($totalPosts['count'] ?? 0);
 
+        $adapter = $db->getAdapter();
+        $tagActual = $db->fetchRow(
+            $db->select('COUNT(DISTINCT r.cid) AS count')
+                ->from('table.relationships as r')
+                ->join('table.metas as m', 'r.mid = m.mid AND m.type = ' . $adapter->quoteValue('tag'), Db::INNER_JOIN)
+                ->join('table.contents as c', 'r.cid = c.cid')
+                ->where('c.type = ?', 'post')
+                ->where('c.status = ?', 'publish')
+        );
+        $tagActual = (int)($tagActual['count'] ?? 0);
+
+        $metaActual = $db->fetchRow(
+            $db->select('COUNT(DISTINCT f.cid) AS count')
+                ->from('table.fields as f')
+                ->join('table.contents as c', 'f.cid = c.cid')
+                ->where('f.name = ?', 'seo_description_llm')
+                ->where('c.type = ?', 'post')
+                ->where('c.status = ?', 'publish')
+        );
+        $metaActual = (int)($metaActual['count'] ?? 0);
+
         $tagCounts = $db->fetchAll(
             $db->select('tag_status, COUNT(*) AS count')->from('table.seo_tag_meta_status')
                 ->group('tag_status')
@@ -130,30 +151,20 @@ class TaskService
             }
         }
 
-        $tagsTotal = $db->fetchRow(
-            $db->select('COUNT(*) AS count')->from('table.metas')->where('type = ?', 'tag')
-        );
-        $tagsTotal = (int)($tagsTotal['count'] ?? 0);
-
-        $categoriesTotal = $db->fetchRow(
-            $db->select('COUNT(*) AS count')->from('table.metas')->where('type = ?', 'category')
-        );
-        $categoriesTotal = (int)($categoriesTotal['count'] ?? 0);
-
         return [
             'total_posts' => $totalPosts,
+            'tag_actual' => $tagActual,
+            'tag_done' => $tag['done'] ?? 0,
             'tag_pending' => $tag['pending'] ?? 0,
             'tag_processing' => $tag['processing'] ?? 0,
-            'tag_done' => $tag['done'] ?? 0,
             'tag_skipped' => $tag['skipped'] ?? 0,
             'tag_failed' => $tag['failed'] ?? 0,
+            'meta_actual' => $metaActual,
+            'meta_done' => $meta['done'] ?? 0,
             'meta_pending' => $meta['pending'] ?? 0,
             'meta_processing' => $meta['processing'] ?? 0,
-            'meta_done' => $meta['done'] ?? 0,
             'meta_skipped' => $meta['skipped'] ?? 0,
             'meta_failed' => $meta['failed'] ?? 0,
-            'tags_total' => $tagsTotal,
-            'categories_total' => $categoriesTotal,
         ];
     }
 
@@ -161,16 +172,39 @@ class TaskService
     {
         $db = Db::get();
         $column = $type === 'meta' ? 'meta_status' : 'tag_status';
+
         $rows = $db->fetchAll(
-            $db->select('cid')->from('table.seo_tag_meta_status')
-                ->where("{$column} = ?", 'pending')
-                ->order('created_at', Db::SORT_ASC)
+            $db->select('c.cid')
+                ->from('table.contents as c')
+                ->join('table.seo_tag_meta_status as s', 'c.cid = s.cid', Db::LEFT_JOIN)
+                ->where('c.type = ?', 'post')
+                ->where('c.status = ?', 'publish')
+                ->where("s.{$column} IS NULL OR s.{$column} = ?", 'pending')
+                ->order('c.created', Db::SORT_ASC)
                 ->limit($limit)
         );
 
         $cids = [];
         foreach ($rows as $row) {
             $cids[] = (int)$row['cid'];
+        }
+
+        if (!empty($cids)) {
+            $now = time();
+            foreach ($cids as $cid) {
+                $row = $db->fetchRow(
+                    $db->select('cid')->from('table.seo_tag_meta_status')->where('cid = ?', $cid)
+                );
+                if (empty($row)) {
+                    $db->query($db->insert('table.seo_tag_meta_status')->rows([
+                        'cid' => $cid,
+                        'tag_status' => 'pending',
+                        'meta_status' => 'pending',
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ]));
+                }
+            }
         }
 
         return $cids;

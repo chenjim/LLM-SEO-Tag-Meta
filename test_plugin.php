@@ -105,10 +105,9 @@ test('config() creates form without error', function () {
 test('config() has all required fields', function () {
     $form = new Typecho\Widget\Helper\Form('/test', 'post');
     TypechoPlugin\LLMSEOTagMeta\Plugin::config($form);
-    $required = ['api_endpoint', 'api_key', 'model', 'timeout', 'connect_timeout',
-        'meta_mode', 'meta_max_tokens', 'meta_temperature', 'meta_min_chars', 'meta_async',
-        'tag_range', 'tag_batch_size', 'tag_max_tokens', 'tag_temperature',
-        'tag_content_chars', 'meta_content_chars'];
+    $required = ['api_endpoint', 'api_key', 'model', 'timeout',
+        'meta_mode', 'meta_min_chars',
+        'tag_range'];
     foreach ($required as $key) {
         $input = $form->getInput($key);
         assertTrue($input !== null, "missing field: $key");
@@ -263,15 +262,89 @@ test('TaskService::updateTagStatus and reset', function () use ($db) {
 test('TaskService::getStats returns correct structure', function () {
     $stats = TypechoPlugin\LLMSEOTagMeta\TaskService::getStats();
     assertTrue(isset($stats['total_posts']), 'missing total_posts');
-    assertTrue(isset($stats['tag_pending']), 'missing tag_pending');
-    assertTrue(isset($stats['tag_done']), 'missing tag_done');
+    assertTrue(isset($stats['tag_actual']), 'missing tag_actual');
+    assertTrue(isset($stats['meta_actual']), 'missing meta_actual');
     assertTrue(isset($stats['meta_pending']), 'missing meta_pending');
-    assertTrue(isset($stats['tags_total']), 'missing tags_total');
 });
 
 test('TaskService::getPending returns array', function () {
     $result = TypechoPlugin\LLMSEOTagMeta\TaskService::getPending('tag', 10);
     assertTrue(is_array($result));
+});
+
+test('LLMClient accepts object config', function () {
+    $config = new \stdClass();
+    $config->api_endpoint = 'https://api.example.com/v1';
+    $config->api_key = 'sk-test';
+    $config->model = 'test';
+    $client = new TypechoPlugin\LLMSEOTagMeta\LLMClient($config);
+    assertTrue(true); // constructor did not throw
+});
+
+// ============ 10.5 TagService unit tests ============
+echo "\n--- 10.5 TagService ---\n";
+
+test('BLOCKLIST_TAGS exists and contains common words', function () {
+    $ref = new ReflectionClassConstant('TypechoPlugin\LLMSEOTagMeta\TagService', 'BLOCKLIST_TAGS');
+    $list = $ref->getValue();
+    assertTrue(in_array('教程', $list), 'missing 教程');
+    assertTrue(in_array('tutorial', $list), 'missing tutorial');
+});
+
+test('parseFlatTags parses comma-separated list', function () {
+    $ref = new ReflectionMethod('TypechoPlugin\LLMSEOTagMeta\TagService', 'parseFlatTags');
+    $ref->setAccessible(true);
+    $result = $ref->invoke(null, 'Kotlin, eBPF, AOSP, Linux');
+    assertTrue(count($result) >= 4, 'expected >= 4 tags, got ' . count($result));
+    assertTrue(in_array('Kotlin', $result), 'missing Kotlin');
+    assertTrue(in_array('eBPF', $result), 'missing eBPF');
+});
+
+test('parseFlatTags parses Chinese tags', function () {
+    $ref = new ReflectionMethod('TypechoPlugin\LLMSEOTagMeta\TagService', 'parseFlatTags');
+    $ref->setAccessible(true);
+    $result = $ref->invoke(null, "Android开发、性能优化、内存管理");
+    assertTrue(in_array('Android开发', $result), 'missing Android开发');
+    assertTrue(in_array('性能优化', $result), 'missing 性能优化');
+    assertTrue(in_array('内存管理', $result), 'missing 内存管理');
+});
+
+test('parseFlatTags parses newline-separated list', function () {
+    $ref = new ReflectionMethod('TypechoPlugin\LLMSEOTagMeta\TagService', 'parseFlatTags');
+    $ref->setAccessible(true);
+    $result = $ref->invoke(null, "Kotlin\neBPF\nAOSP");
+    assertTrue(in_array('Kotlin', $result), 'missing Kotlin');
+    assertTrue(in_array('eBPF', $result), 'missing eBPF');
+});
+
+test('parseFlatTags handles numbered list', function () {
+    $ref = new ReflectionMethod('TypechoPlugin\LLMSEOTagMeta\TagService', 'parseFlatTags');
+    $ref->setAccessible(true);
+    $result = $ref->invoke(null, "1. Kotlin\n2. eBPF\n3. AOSP");
+    assertTrue(in_array('Kotlin', $result), 'missing Kotlin');
+    assertTrue(in_array('eBPF', $result), 'missing eBPF');
+});
+
+test('parseFlatTags ignores single-char words', function () {
+    $ref = new ReflectionMethod('TypechoPlugin\LLMSEOTagMeta\TagService', 'parseFlatTags');
+    $ref->setAccessible(true);
+    $result = $ref->invoke(null, 'a, Kotlin, b');
+    assertTrue(!in_array('a', $result), 'should not include single char a');
+    assertTrue(!in_array('b', $result), 'should not include single char b');
+    assertTrue(in_array('Kotlin', $result), 'should include Kotlin');
+});
+
+test('detachAllTags runs without error', function () use ($db) {
+    $service = new TypechoPlugin\LLMSEOTagMeta\TagService();
+    $service->detachAllTags(999997);
+    assertTrue(true);
+});
+
+test('TagService::enhance returns error for non-existent post', function () {
+    $service = new TypechoPlugin\LLMSEOTagMeta\TagService();
+    $result = $service->enhance(999996);
+    assertFalse($result['ok'], 'should fail');
+    assertTrue(!empty($result['error']), 'should have error message');
 });
 
 // Cleanup test data

@@ -1,351 +1,413 @@
 document.addEventListener('DOMContentLoaded', function () {
     'use strict';
 
-    const cfg = window.LLMSEOTagMeta || {};
-    const actionUrl = cfg.actionUrl || '';
-    const token = cfg.token || '';
-    const config = cfg.config || { tag_batch_size: 2, meta_batch_concurrency: 3, batch_interval_ms: 800 };
+    var cfg = window.LLMSEOTagMeta || {};
+    var adminUrl = cfg.adminUrl || '';
+    var actionBase = cfg.actionBase || '';
+    var token = cfg.token || '';
+    var config = cfg.config || {};
 
-    function buildQuery(action, params) {
-        const q = new URLSearchParams(params || {});
-        q.set('do', action);
-        return q.toString();
-    }
-
-    function get(action, params) {
-        return fetch(actionUrl + '?' + buildQuery(action, params), {
-            headers: { 'X-Requested-With': 'XMLHttpRequest' }
-        }).then(function (r) { return r.json(); });
+    function escapeHtml(s) {
+        return String(s).replace(/[&<>\"']/g, function (m) {
+            return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;','\'':'&#39;'}[m];
+        });
     }
 
     function post(action, data) {
-        const body = new URLSearchParams(data || {});
+        var body = new URLSearchParams(data || {});
         body.set('do', action);
         body.set('_token', token);
-        return fetch(actionUrl, {
+        return fetch(actionBase + '/action/llm-seo-tag-meta', {
             method: 'POST',
-            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            headers: {'X-Requested-With': 'XMLHttpRequest'},
             body: body
         }).then(function (r) { return r.json(); });
     }
 
-    function renderStats(stats) {
-        if (!stats) return;
-        document.querySelectorAll('#llm-seo-stats .llm-seo-card-value').forEach(function (el) {
-            const key = el.dataset.key;
-            if (key && stats[key] !== undefined) {
-                el.textContent = stats[key];
-            }
-        });
+    function get(action, params) {
+        var q = new URLSearchParams(params || {});
+        q.set('do', action);
+        return fetch(actionBase + '/action/llm-seo-tag-meta?' + q.toString(), {
+            headers: {'X-Requested-With': 'XMLHttpRequest'}
+        }).then(function (r) { return r.json(); });
     }
 
+    // ====== DOM refs ======
+    var el = function (id) { return document.getElementById(id); };
+    var statusBar = el('llm-seo-status');
+    var batchStatus = el('llm-seo-batch-status');
+    var tableBody = document.querySelector('#llm-seo-table tbody');
+    var filterTag = el('llm-seo-filter-tag');
+    var filterMeta = el('llm-seo-filter-meta');
+    var filterQuality = el('llm-seo-filter-quality');
+    var checkAll = el('llm-seo-check-all');
+    var progress = el('llm-seo-progress');
+    var progressBar = el('llm-seo-progress-bar');
+
+    function setProg(pct, done, total) {
+        if (pct > 0) { progress.classList.add('active'); }
+        else { progress.classList.remove('active'); }
+        progressBar.style.width = pct + '%';
+        progressBar.textContent = done != null && total != null ? done + '/' + total : pct + '%';
+    }
+
+    function setStatus(elRef, text, cls) {
+        if (!elRef) return;
+        elRef.textContent = text;
+        elRef.className = 'llm-seo-status ' + (cls || '');
+    }
+
+    // ====== Stats ======
     function loadStats() {
         get('stats').then(function (res) {
-            if (res.ok && res.stats) renderStats(res.stats);
-        }).catch(function (e) { console.error('loadStats', e); });
+            if (res.ok && res.stats) {
+                document.querySelectorAll('.llm-seo-stats strong').forEach(function (el) {
+                    var k = el.dataset.key;
+                    if (k && res.stats[k] !== undefined) el.textContent = res.stats[k];
+                });
+            }
+        }).catch(function () {});
     }
 
-    // Tabs
-    document.querySelectorAll('.llm-seo-tab').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            const tab = btn.dataset.tab;
-            document.querySelectorAll('.llm-seo-tab').forEach(function (b) { b.classList.remove('active'); });
-            document.querySelectorAll('.llm-seo-panel').forEach(function (p) { p.classList.remove('active'); });
-            btn.classList.add('active');
-            document.getElementById('llm-seo-tab-' + tab).classList.add('active');
-            if (tab === 'meta') loadMetaPosts();
-        });
-    });
-
-    // Overview
-    const syncBtn = document.getElementById('llm-seo-sync-posts');
-    const validateBtn = document.getElementById('llm-seo-validate-config');
-    const overviewStatus = document.getElementById('llm-seo-overview-status');
-
-    if (syncBtn) {
-        syncBtn.addEventListener('click', function () {
-            syncBtn.disabled = true;
-            overviewStatus.textContent = '同步中...';
-            post('sync_posts').then(function (res) {
-                overviewStatus.textContent = '同步完成：新增 ' + (res.inserted || 0) + '，更新 ' + (res.updated || 0);
-                loadStats();
-            }).catch(function (e) {
-                overviewStatus.textContent = '同步失败';
-                console.error(e);
-            }).finally(function () { syncBtn.disabled = false; });
+    if (cfg.initialStats) {
+        document.querySelectorAll('.llm-seo-stats strong').forEach(function (el) {
+            var k = el.dataset.key;
+            if (k && cfg.initialStats[k] !== undefined) el.textContent = cfg.initialStats[k];
         });
     }
-
-    if (validateBtn) {
-        validateBtn.addEventListener('click', function () {
-            validateBtn.disabled = true;
-            overviewStatus.textContent = '校验中...';
-            get('validate_config').then(function (res) {
-                overviewStatus.textContent = res.ok ? '配置有效' : '配置无效：' + (res.error || '');
-            }).catch(function (e) {
-                overviewStatus.textContent = '校验失败';
-                console.error(e);
-            }).finally(function () { validateBtn.disabled = false; });
-        });
-    }
-
-    if (cfg.initialStats) renderStats(cfg.initialStats);
     loadStats();
 
-    // Tag Enhance
-    const startTagsBtn = document.getElementById('llm-seo-start-tags');
-    const pauseTagsBtn = document.getElementById('llm-seo-pause-tags');
-    const resetTagsBtn = document.getElementById('llm-seo-reset-tags');
-    const tagsLog = document.getElementById('llm-seo-tags-log');
-    const tagsProgress = document.getElementById('llm-seo-tags-progress');
-    const tagsQuality = document.getElementById('llm-seo-tags-quality');
-    const tagsFailures = document.getElementById('llm-seo-tags-failures');
-    let tagRunning = false;
+    // ====== Validate / Sync ======
+    el('llm-seo-validate').addEventListener('click', function () {
+        var btn = this;
+        btn.disabled = true;
+        setStatus(statusBar, '校验中...');
+        get('validate_config').then(function (res) {
+            if (res.ok) setStatus(statusBar, '配置有效', 'success');
+            else setStatus(statusBar, '无效: ' + (res.error || ''), 'error');
+        }).catch(function () {
+            setStatus(statusBar, '请求失败', 'error');
+        }).finally(function () { btn.disabled = false; });
+    });
 
-    function appendLog(line) {
-        if (!tagsLog) return;
-        const p = document.createElement('p');
-        p.textContent = line;
-        tagsLog.appendChild(p);
-        tagsLog.scrollTop = tagsLog.scrollHeight;
-    }
-
-    function updateTagsProgress(stats) {
-        const total = stats && stats.total_posts ? stats.total_posts : 1;
-        const done = stats && stats.tag_done ? stats.tag_done : 0;
-        const pct = total ? Math.min(100, Math.round(done / total * 100)) : 0;
-        tagsProgress.style.width = pct + '%';
-        tagsProgress.textContent = pct + '%';
-    }
-
-    function renderTagSummary(res) {
-        if (res.stats) {
-            let html = '<ul>';
-            html += '<li>high: ' + (res.stats.tag_done || 0) + '</li>';
-            html += '<li>failed: ' + (res.stats.tag_failed || 0) + '</li>';
-            html += '<li>skipped: ' + (res.stats.tag_skipped || 0) + '</li>';
-            html += '</ul>';
-            tagsQuality.innerHTML = html;
-        }
-        if (res.failures && res.failures.length) {
-            tagsFailures.innerHTML = '';
-            res.failures.forEach(function (f) {
-                const li = document.createElement('li');
-                li.textContent = 'CID ' + f.cid + ': ' + (f.error || '');
-                tagsFailures.appendChild(li);
-            });
-        }
-    }
-
-    function runTagBatch() {
-        if (!tagRunning) return;
-        post('enhance_tags').then(function (res) {
-            if (res.ok) {
-                if (res.log_lines) res.log_lines.forEach(appendLog);
-                if (res.stats) {
-                    renderStats(res.stats);
-                    updateTagsProgress(res.stats);
-                }
-                renderTagSummary(res);
-                if (!res.finished && tagRunning) {
-                    setTimeout(runTagBatch, config.batch_interval_ms || 800);
-                } else {
-                    tagRunning = false;
-                    startTagsBtn.disabled = false;
-                    pauseTagsBtn.disabled = true;
-                    pauseTagsBtn.textContent = '暂停';
-                    appendLog('标签增强完成');
-                }
-            } else {
-                tagRunning = false;
-                startTagsBtn.disabled = false;
-                pauseTagsBtn.disabled = true;
-                appendLog('错误：' + (res.error || 'Unknown'));
-            }
-        }).catch(function (e) {
-            tagRunning = false;
-            startTagsBtn.disabled = false;
-            pauseTagsBtn.disabled = true;
-            appendLog('请求失败');
-            console.error(e);
-        });
-    }
-
-    if (startTagsBtn) {
-        startTagsBtn.addEventListener('click', function () {
-            tagRunning = true;
-            startTagsBtn.disabled = true;
-            pauseTagsBtn.disabled = false;
-            pauseTagsBtn.textContent = '暂停';
-            runTagBatch();
-        });
-    }
-
-    if (pauseTagsBtn) {
-        pauseTagsBtn.addEventListener('click', function () {
-            if (tagRunning) {
-                tagRunning = false;
-                pauseTagsBtn.textContent = '继续';
-            } else {
-                tagRunning = true;
-                pauseTagsBtn.textContent = '暂停';
-                runTagBatch();
-            }
-        });
-    }
-
-    if (resetTagsBtn) {
-        resetTagsBtn.addEventListener('click', function () {
-            if (!confirm('确定重置标签增强状态？')) return;
-            post('reset_tag_status').then(function () {
-                tagsLog.innerHTML = '';
-                tagsQuality.innerHTML = '';
-                tagsFailures.innerHTML = '';
-                tagsProgress.style.width = '0%';
-                tagsProgress.textContent = '0%';
-                loadStats();
-            }).catch(function (e) { console.error(e); });
-        });
-    }
-
-    // Meta Batch
-    const metaFilter = document.getElementById('llm-seo-meta-filter');
-    const metaSelectAllBtn = document.getElementById('llm-seo-meta-select-all');
-    const metaCheckAll = document.getElementById('llm-seo-meta-check-all');
-    const metaGenerateBtn = document.getElementById('llm-seo-meta-generate');
-    const metaTableBody = document.querySelector('#llm-seo-meta-table tbody');
-    const metaStatus = document.getElementById('llm-seo-meta-status');
-    const metaProgress = document.getElementById('llm-seo-meta-progress');
-
-    function renderMetaPosts(posts) {
-        if (!metaTableBody) return;
-        metaTableBody.innerHTML = '';
+    // ====== Table ======
+    function renderPosts(posts) {
+        if (!tableBody) return;
+        tableBody.innerHTML = '';
         if (!posts || !posts.length) {
-            const tr = document.createElement('tr');
-            tr.innerHTML = '<td colspan="5">没有文章</td>';
-            metaTableBody.appendChild(tr);
+            tableBody.innerHTML = '<tr><td colspan="3" class="none">' + escapeHtml('没有文章') + '</td></tr>';
             return;
         }
         posts.forEach(function (p) {
-            const tr = document.createElement('tr');
+            var tr = document.createElement('tr');
             tr.dataset.cid = p.cid;
-            tr.dataset.hasDesc = p.has_description ? 'true' : 'false';
-            tr.innerHTML = '<td><input type="checkbox" class="llm-seo-meta-row-check" value="' + p.cid + '"></td>' +
-                '<td>' + escapeHtml(p.title) + '</td>' +
-                '<td>' + escapeHtml(p.date) + '</td>' +
-                '<td class="llm-seo-preview">' + escapeHtml(p.description_preview) + '</td>' +
-                '<td><button type="button" class="btn btn-xs llm-seo-meta-gen-btn" data-cid="' + p.cid + '">生成</button> <span class="llm-seo-status"></span></td>';
-            metaTableBody.appendChild(tr);
+            tr.dataset.hasDesc = p.has_description ? '1' : '0';
+            tr.dataset.hasTags = p.has_tags ? '1' : '0';
+
+            var editUrl = adminUrl + 'write-post.php?cid=' + p.cid;
+            var previewUrl = p.preview_url || '';
+
+            var qualityBadge = '';
+            if (p.tag_quality) {
+                var qc = p.tag_quality === 'high' ? 'llm-seo-q-high' : (p.tag_quality === 'medium' ? 'llm-seo-q-medium' : 'llm-seo-q-low');
+                qualityBadge = ' <span class="llm-seo-q-badge ' + qc + '" title="' + escapeHtml(p.tag_reason || '') + '">' + escapeHtml(p.tag_quality) + '</span>';
+            }
+
+            var tagsHtml = p.has_tags
+                ? '<div class="llm-seo-row-tags"><span class="llm-seo-row-label">标签:</span> ' + escapeHtml(p.tags.join(', ')) + '</div>'
+                : '<div class="llm-seo-row-tags llm-seo-row-empty"><span class="llm-seo-row-label">标签:</span> -</div>';
+
+            var metaHtml = p.has_description
+                ? '<div class="llm-seo-row-meta"><span class="llm-seo-row-label">Meta:</span> ' + escapeHtml(p.description_preview || '') + '</div>'
+                : '<div class="llm-seo-row-meta llm-seo-row-empty"><span class="llm-seo-row-label">Meta:</span> -</div>';
+
+            var titleHtml = '<div class="llm-seo-row-title">'
+                + '<strong>' + escapeHtml(p.title || '') + '</strong>'
+                + ' <span class="llm-seo-row-links">'
+                + '<a href="' + escapeHtml(editUrl) + '">编辑</a>';
+            if (previewUrl) {
+                titleHtml += ' | <a href="' + escapeHtml(previewUrl) + '" target="_blank">预览</a>';
+            }
+            titleHtml += '</span>'
+                + qualityBadge
+                + '</div>';
+
+            var actionsHtml = '<div class="llm-seo-actions">';
+            actionsHtml += '<button type="button" class="btn btn-xs llm-seo-btn-tag" data-cid="'
+                + p.cid + '">' + (p.has_tags ? escapeHtml('重新生成标签') : escapeHtml('生成标签')) + '</button>';
+            actionsHtml += '<button type="button" class="btn btn-xs llm-seo-btn-meta" data-cid="'
+                + p.cid + '">' + (p.has_description ? escapeHtml('重新生成Meta') : escapeHtml('生成Meta')) + '</button>';
+            actionsHtml += ' <span class="llm-seo-status"></span>';
+            actionsHtml += '</div>';
+
+            tr.innerHTML = '<td class="llm-seo-check-col"><input type="checkbox" class="llm-seo-row-check" value="'
+                + p.cid + '"></td>'
+                + '<td class="llm-seo-content-col">' + titleHtml + tagsHtml + metaHtml + '</td>'
+                + '<td class="llm-seo-actions-col">' + actionsHtml + '</td>';
+            tableBody.appendChild(tr);
         });
-        bindMetaGenerateButtons();
+
+        bindGenBtns();
     }
 
-    function escapeHtml(s) {
-        return String(s).replace(/[&<>"']/g, function (m) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+    var currentPage = 1;
+
+    function loadPosts(page) {
+        page = page || currentPage;
+        if (page < 1) page = 1;
+        currentPage = page;
+        var p = {
+            tag: filterTag ? filterTag.value : 'all',
+            meta: filterMeta ? filterMeta.value : 'all',
+            quality: filterQuality ? filterQuality.value : 'all',
+            page: page
+        };
+        get('get_meta_posts', p).then(function (res) {
+            if (res.ok) {
+                renderPosts(res.posts);
+                renderPagination(res);
+            }
+        }).catch(function () {});
+    }
+
+    function renderPagination(res) {
+        var pg = el('llm-seo-pagination');
+        if (!pg) return;
+        var totalPages = res.totalPages || 1;
+        var page = res.page || 1;
+        if (totalPages <= 1) { pg.innerHTML = ''; return; }
+
+        var html = '<span class="llm-seo-pg-item">共 ' + res.total + ' 篇</span>';
+        if (page > 1) {
+            html += '<a class="llm-seo-pg-link" data-page="1">首页</a>';
+            html += '<a class="llm-seo-pg-link" data-page="' + (page - 1) + '">上一页</a>';
+        }
+        for (var i = 1; i <= totalPages; i++) {
+            if (i === page) {
+                html += '<span class="llm-seo-pg-current">' + i + '</span>';
+            } else {
+                html += '<a class="llm-seo-pg-link" data-page="' + i + '">' + i + '</a>';
+            }
+        }
+        if (page < totalPages) {
+            html += '<a class="llm-seo-pg-link" data-page="' + (page + 1) + '">下一页</a>';
+            html += '<a class="llm-seo-pg-link" data-page="' + totalPages + '">末页</a>';
+        }
+        pg.innerHTML = html;
+
+        pg.querySelectorAll('.llm-seo-pg-link').forEach(function (a) {
+            a.addEventListener('click', function () { loadPosts(parseInt(this.dataset.page, 10)); });
         });
     }
 
-    function loadMetaPosts() {
-        const filter = metaFilter ? metaFilter.value : 'all';
-        get('get_meta_posts', { filter: filter }).then(function (res) {
-            if (res.ok) renderMetaPosts(res.posts);
-        }).catch(function (e) { console.error(e); });
-    }
+    if (filterTag) filterTag.addEventListener('change', function () { loadPosts(1); });
+    if (filterMeta) filterMeta.addEventListener('change', function () { loadPosts(1); });
+    if (filterQuality) filterQuality.addEventListener('change', function () { loadPosts(1); });
+    if (checkAll) checkAll.addEventListener('change', function () {
+        var c = checkAll.checked;
+        document.querySelectorAll('.llm-seo-row-check').forEach(function (cb) { cb.checked = c; });
+    });
 
-    if (metaFilter) metaFilter.addEventListener('change', loadMetaPosts);
-
-    if (metaCheckAll) {
-        metaCheckAll.addEventListener('change', function () {
-            const checked = metaCheckAll.checked;
-            document.querySelectorAll('.llm-seo-meta-row-check').forEach(function (cb) { cb.checked = checked; });
-        });
-    }
-
-    if (metaSelectAllBtn) {
-        metaSelectAllBtn.addEventListener('click', function () {
-            document.querySelectorAll('.llm-seo-meta-row-check').forEach(function (cb) { cb.checked = true; });
-        });
-    }
-
-    function bindMetaGenerateButtons() {
-        document.querySelectorAll('.llm-seo-meta-gen-btn').forEach(function (btn) {
+    // ====== Single gen ======
+    function bindGenBtns() {
+        document.querySelectorAll('.llm-seo-btn-tag').forEach(function (btn) {
             btn.addEventListener('click', function () {
-                const cid = parseInt(btn.dataset.cid, 10);
-                generateMetaSingle(cid, btn);
+                var cid = parseInt(btn.dataset.cid, 10);
+                generateTag(cid, btn);
+            });
+        });
+        document.querySelectorAll('.llm-seo-btn-meta').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var cid = parseInt(btn.dataset.cid, 10);
+                generateMeta(cid, btn);
             });
         });
     }
 
-    function generateMetaSingle(cid, btn) {
+    function generateTag(cid, btn) {
         if (btn) { btn.disabled = true; btn.textContent = '生成中...'; }
-        return post('generate_meta', { cid: cid, persist: 1 }).then(function (res) {
-            const row = document.querySelector('tr[data-cid="' + cid + '"]');
-            if (res.ok) {
-                if (row) {
-                    row.dataset.hasDesc = 'true';
-                    row.querySelector('.llm-seo-preview').textContent = res.description ? res.description.substring(0, 50) : '';
-                    row.querySelector('.llm-seo-status').textContent = '已生成';
+        return post('generate_tags', {cid: cid}).then(function (res) {
+            var row = document.querySelector('tr[data-cid=\"' + cid + '\"]');
+            if (res.ok && row) {
+                row.dataset.hasTags = '1';
+                var tagDiv = row.querySelector('.llm-seo-row-tags');
+                if (tagDiv && res.tags) {
+                    tagDiv.innerHTML = '<span class="llm-seo-row-label">标签:</span> ' + escapeHtml(res.tags.join(', '));
+                    tagDiv.className = 'llm-seo-row-tags';
                 }
-                if (btn) btn.textContent = '生成';
+                var q = res.quality || '';
+                var titleDiv = row.querySelector('.llm-seo-row-title');
+                if (titleDiv && q) {
+                    var oldBadge = titleDiv.querySelector('.llm-seo-q-badge');
+                    if (oldBadge) oldBadge.remove();
+                    var badge = document.createElement('span');
+                    badge.className = 'llm-seo-q-badge llm-seo-q-' + q;
+                    badge.title = res.reason || '';
+                    badge.textContent = q;
+                    titleDiv.appendChild(badge);
+                }
+                setRowStatus(row, '已生成', 'success');
+                if (btn) btn.textContent = '重新生成标签';
             } else {
-                if (row) row.querySelector('.llm-seo-status').textContent = res.error || '失败';
+                setRowStatus(row, (res && res.error) || '失败', 'error');
                 if (btn) btn.textContent = '重试';
             }
-        }).catch(function (e) {
-            console.error(e);
+        }).catch(function () {
             if (btn) btn.textContent = '重试';
-        }).finally(function () {
-            if (btn) btn.disabled = false;
-        });
+        }).finally(function () { if (btn) btn.disabled = false; loadStats(); });
     }
 
-    function updateMetaProgress(finished, total) {
-        const pct = total ? Math.min(100, Math.round(finished / total * 100)) : 0;
-        metaProgress.style.width = pct + '%';
-        metaProgress.textContent = pct + '%';
+    function generateMeta(cid, btn) {
+        if (btn) { btn.disabled = true; btn.textContent = '生成中...'; }
+        return post('generate_meta', {cid: cid, persist: 1}).then(function (res) {
+            var row = document.querySelector('tr[data-cid=\"' + cid + '\"]');
+            if (res.ok && row) {
+                row.dataset.hasDesc = '1';
+                var metaDiv = row.querySelector('.llm-seo-row-meta');
+                if (metaDiv && res.description) {
+                    metaDiv.innerHTML = '<span class="llm-seo-row-label">Meta:</span> ' + escapeHtml(res.description);
+                    metaDiv.className = 'llm-seo-row-meta';
+                }
+                setRowStatus(row, '已生成', 'success');
+                if (btn) btn.textContent = '重新生成Meta';
+            } else {
+                setRowStatus(row, (res && res.error) || '失败', 'error');
+                if (btn) btn.textContent = '重试';
+            }
+        }).catch(function () {
+            if (btn) btn.textContent = '重试';
+        }).finally(function () { if (btn) btn.disabled = false; loadStats(); });
     }
 
-    function runMetaBatch(cids) {
-        const total = cids.length;
-        if (!total) return;
-        let finished = 0;
-        let index = 0;
-        const concurrency = Math.max(1, Math.min(5, config.meta_batch_concurrency || 3));
-        const interval = config.batch_interval_ms || 800;
-        metaStatus.textContent = '批量生成中...';
+    function setRowStatus(row, text, cls) {
+        if (!row) return;
+        var span = row.querySelector('.llm-seo-status');
+        if (span) { span.textContent = text; span.className = 'llm-seo-status ' + (cls || ''); }
+    }
+
+    // ====== Batch gen ======
+    var batchRunning = false;
+
+    var batchTagBtn = el('llm-seo-batch-tags');
+    var batchMetaBtn = el('llm-seo-batch-meta');
+
+    function setBatchBtns(disabled) {
+        if (batchTagBtn) batchTagBtn.disabled = disabled;
+        if (batchMetaBtn) batchMetaBtn.disabled = disabled;
+    }
+
+    function runBatch(action, cids, label) {
+        if (batchRunning) {
+            setStatus(batchStatus, '另一批任务执行中，请等待', 'error');
+            return;
+        }
+        var total = cids.length;
+        if (!total) { setStatus(batchStatus, '请先选择文章', 'error'); return; }
+        batchRunning = true;
+        setBatchBtns(true);
+        var finished = 0, idx = 0;
+        var concurrency = Math.max(1, Math.min(5, config.meta_batch_concurrency || 3));
+        var interval = config.batch_interval_ms || 800;
+        var postFn = action === 'generate_meta'
+            ? function (cid) { return post('generate_meta', {cid: cid, persist: 1}); }
+            : function (cid) { return post('generate_tags', {cid: cid}); };
+        var btnClass = action === 'generate_meta' ? '.llm-seo-btn-meta' : '.llm-seo-btn-tag';
+
+        setStatus(batchStatus, label + '中...', '');
 
         function spawn() {
-            if (index >= total) return;
-            const cid = cids[index++];
-            generateMetaSingle(cid, null).then(function () {
+            if (idx >= total) return;
+            var cid = cids[idx++];
+            var btn = document.querySelector('tr[data-cid=\"' + cid + '\"] ' + btnClass);
+            var row = document.querySelector('tr[data-cid=\"' + cid + '\"]');
+            if (btn) { btn.disabled = true; btn.textContent = '生成中...'; }
+
+            postFn(cid).then(function (res) {
                 finished++;
-                updateMetaProgress(finished, total);
+                setProg(Math.round(finished / total * 100), finished, total);
+                if (res.ok && row) {
+                    if (action === 'generate_meta') {
+                        row.dataset.hasDesc = '1';
+                        var mc = row.querySelector('.llm-seo-row-meta');
+                        if (mc && res.description) {
+                            mc.innerHTML = '<span class="llm-seo-row-label">Meta:</span> ' + escapeHtml(res.description);
+                            mc.className = 'llm-seo-row-meta';
+                        }
+                        if (btn) { btn.textContent = '重新生成Meta'; btn.disabled = false; }
+                    } else {
+                        row.dataset.hasTags = '1';
+                        var tc = row.querySelector('.llm-seo-row-tags');
+                        if (tc && res.tags) {
+                            tc.innerHTML = '<span class="llm-seo-row-label">标签:</span> ' + escapeHtml(res.tags.join(', '));
+                            tc.className = 'llm-seo-row-tags';
+                        }
+                        var q = res.quality || '';
+                        var titleDiv = row.querySelector('.llm-seo-row-title');
+                        if (titleDiv && q) {
+                            var oldBadge = titleDiv.querySelector('.llm-seo-q-badge');
+                            if (oldBadge) oldBadge.remove();
+                            var badge = document.createElement('span');
+                            badge.className = 'llm-seo-q-badge llm-seo-q-' + q;
+                            badge.title = res.reason || '';
+                            badge.textContent = q;
+                            titleDiv.appendChild(badge);
+                        }
+                        if (btn) { btn.textContent = '重新生成标签'; btn.disabled = false; }
+                    }
+                    setRowStatus(row, '', 'success');
+                } else {
+                    setRowStatus(row, (res && res.error) || '', 'error');
+                    if (btn) { btn.textContent = '重试'; btn.disabled = false; }
+                }
+                if (finished === total) {
+                    setProg(0);
+                    setStatus(batchStatus, '完成: ' + finished + '/' + total, 'success');
+                    batchRunning = false;
+                    setBatchBtns(false);
+                    loadStats();
+                }
                 spawn();
             }).catch(function () {
                 finished++;
-                updateMetaProgress(finished, total);
+                setProg(Math.round(finished / total * 100), finished, total);
+                if (btn) btn.textContent = '重试';
+                if (btn) btn.disabled = false;
+                if (finished === total) {
+                    setProg(0);
+                    setStatus(batchStatus, '完成: ' + finished + '/' + total + '，部分失败', 'error');
+                    batchRunning = false;
+                    setBatchBtns(false);
+                    loadStats();
+                }
                 spawn();
             });
         }
 
-        for (let i = 0; i < Math.min(concurrency, total); i++) {
+        for (var i = 0; i < Math.min(concurrency, total); i++) {
             setTimeout(spawn, i * interval);
         }
     }
 
-    if (metaGenerateBtn) {
-        metaGenerateBtn.addEventListener('click', function () {
-            const checked = [];
-            document.querySelectorAll('.llm-seo-meta-row-check:checked').forEach(function (cb) {
-                checked.push(parseInt(cb.value, 10));
-            });
-            if (!checked.length) {
-                metaStatus.textContent = '请先选择文章';
-                return;
-            }
-            runMetaBatch(checked);
+    function getChecked() {
+        var c = [];
+        document.querySelectorAll('.llm-seo-row-check:checked').forEach(function (cb) {
+            c.push(parseInt(cb.value, 10));
         });
+        return c;
     }
 
+    el('llm-seo-batch-tags').addEventListener('click', function () {
+        var cids = getChecked();
+        if (!cids.length) { setStatus(batchStatus, '请先选择文章', 'error'); return; }
+        runBatch('generate_tags', cids, '批量生成标签');
+    });
+
+    el('llm-seo-batch-meta').addEventListener('click', function () {
+        var cids = getChecked();
+        if (!cids.length) { setStatus(batchStatus, '请先选择文章', 'error'); return; }
+        runBatch('generate_meta', cids, '批量生成Meta');
+    });
+
+    // ====== Initial load ======
+    loadPosts();
 });

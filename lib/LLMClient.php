@@ -14,9 +14,15 @@ class LLMClient
     /** @var array */
     private $config;
 
-    public function __construct(array $config)
+    public function __construct($config)
     {
-        $this->config = $config;
+        if (is_array($config)) {
+            $this->config = $config;
+        } elseif (method_exists($config, 'toArray')) {
+            $this->config = $config->toArray();
+        } else {
+            $this->config = get_object_vars($config);
+        }
     }
 
     public static function fromOptions(): self
@@ -53,7 +59,7 @@ class LLMClient
 
         $model = isset($this->config['model']) ? $this->config['model'] : '';
         $temperature = isset($options['temperature']) ? (float)$options['temperature'] : 0.7;
-        $maxTokens = isset($options['max_tokens']) ? (int)$options['max_tokens'] : 300;
+        $maxTokens = isset($options['max_tokens']) ? (int)$options['max_tokens'] : 16384;
         $retryCount = isset($options['retry_count']) ? (int)$options['retry_count'] : 0;
         $timeout = isset($options['timeout']) ? (int)$options['timeout'] : (int)$this->config['timeout'];
         $connectTimeout = isset($options['connect_timeout']) ? (int)$options['connect_timeout'] : (int)$this->config['connect_timeout'];
@@ -63,6 +69,7 @@ class LLMClient
             'messages' => $messages,
             'temperature' => $temperature,
             'max_tokens' => $maxTokens,
+            'stream' => false,
         ];
 
         $headers = [
@@ -80,6 +87,7 @@ class LLMClient
             curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
             curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt($ch, CURLOPT_HEADER, false);
             curl_setopt($ch, CURLOPT_TIMEOUT, max(1, $timeout));
             curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, max(1, $connectTimeout));
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
@@ -87,6 +95,7 @@ class LLMClient
 
             $response = curl_exec($ch);
             $httpStatus = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $contentType = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
             $curlError = curl_error($ch);
             curl_close($ch);
 
@@ -110,11 +119,32 @@ class LLMClient
                 if (!is_array($data)) {
                     return ['ok' => false, 'error' => '响应 JSON 解析失败', 'http_status' => $httpStatus];
                 }
-                $content = isset($data['choices'][0]['message']['content']) ? trim($data['choices'][0]['message']['content']) : '';
-                if ($content === '') {
-                    return ['ok' => false, 'error' => 'LLM 返回内容为空', 'http_status' => $httpStatus];
+
+                $choice = $data['choices'][0] ?? [];
+                $message = $choice['message'] ?? [];
+                $content = '';
+                if (!empty($message['content'])) {
+                    $content = trim($message['content']);
+                } elseif (!empty($choice['text'])) {
+                    $content = trim($choice['text']);
+                } elseif (!empty($data['content'])) {
+                    $content = trim($data['content']);
                 }
-                return ['ok' => true, 'content' => $content, 'http_status' => $httpStatus];
+
+                if ($content === '') {
+                    $finish = $choice['finish_reason'] ?? '';
+                    $sample = mb_substr(json_encode($data), 0, 300, 'UTF-8');
+                    error_log('[LLMSEOTagMeta] Empty content: status=' . $httpStatus . ' finish=' . $finish . ' type=' . $contentType . ' resp=' . $sample);
+                    if ($finish === 'length') {
+                        return ['ok' => false, 'error' => 'LLM 输出被截断 (max_tokens 不足，请增大 Meta/Tag 的 max_tokens 设置)', 'http_status' => $httpStatus];
+                    }
+                    return ['ok' => false, 'error' => 'LLM 返回内容为空', 'http_status' => $httpStatus, 'raw' => $sample];
+                }
+                $result = ['ok' => true, 'content' => $content, 'http_status' => $httpStatus];
+                if (!empty($message['reasoning_content'])) {
+                    $result['reasoning_content'] = trim($message['reasoning_content']);
+                }
+                return $result;
             }
 
             $lastStatus = $httpStatus;

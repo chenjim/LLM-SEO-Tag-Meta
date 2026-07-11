@@ -52,34 +52,60 @@ class MetaDescService
             $tags = $this->getPostTags($cid);
             $prompt = $this->renderPrompt($post['title'] ?? '', $content, $tags);
 
+            $metaMinChars = (int)($this->options->meta_min_chars ?? 100);
+            $retryCount = (int)($this->options->meta_retry_count ?? 1);
+            $maxAttempts = max(1, $retryCount + 1);
+
             $timeout = $isPublish ? 5 : (int)($this->options->timeout ?? 15);
-            $client = new LLMClient((array)$this->options);
-            $response = $client->chat(
-                [['role' => 'user', 'content' => $prompt]],
-                [
-                    'temperature' => (float)($this->options->meta_temperature ?? 0.7),
-                    'max_tokens' => (int)($this->options->meta_max_tokens ?? 300),
-                    'retry_count' => (int)($this->options->meta_retry_count ?? 1),
-                    'timeout' => $timeout,
-                    'connect_timeout' => (int)($this->options->connect_timeout ?? 10),
-                ]
-            );
+            $client = new LLMClient($this->options);
 
-            if (empty($response['ok']) || !isset($response['content']) || $response['content'] === '') {
-                return ['ok' => false, 'description' => null, 'error' => $response['error'] ?? 'LLM 返回为空'];
+            $description = null;
+            $lastError = null;
+
+            for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
+                $messages = [
+                    ['role' => 'system', 'content' => '直接输出描述文字，不做任何推理、分析、解释。'],
+                    ['role' => 'user', 'content' => $prompt],
+                ];
+                $response = $client->chat(
+                    $messages,
+                    [
+                        'temperature' => (float)($this->options->meta_temperature ?? 0.7),
+                        'max_tokens' => (int)($this->options->meta_max_tokens ?? 16384),
+                        'retry_count' => 0,
+                        'timeout' => $timeout,
+                        'connect_timeout' => (int)($this->options->connect_timeout ?? 10),
+                    ]
+                );
+
+                if (empty($response['ok']) || !isset($response['content']) || $response['content'] === '') {
+                    $lastError = $response['error'] ?? 'LLM 返回为空';
+                    if ($attempt < $maxAttempts - 1) {
+                        error_log("[LLMSEOTagMeta] Attempt {$attempt}/{$maxAttempts}: {$lastError}, retrying...");
+                    }
+                    continue;
+                }
+
+                $description = $this->postProcess($response['content']);
+                if ($description === '') {
+                    $lastError = '生成结果为空';
+                    if ($attempt < $maxAttempts - 1) {
+                        error_log("[LLMSEOTagMeta] Attempt {$attempt}/{$maxAttempts}: empty after processing, retrying...");
+                    }
+                    continue;
+                }
+
+                $len = mb_strlen($description, 'UTF-8');
+                if ($len < $metaMinChars) {
+                    $lastError = "生成结果过短（{$len}字，要求至少 {$metaMinChars}字）";
+                    error_log("[LLMSEOTagMeta] Attempt {$attempt}/{$maxAttempts}: too short {$len} chars, retrying...");
+                    continue;
+                }
+
+                return ['ok' => true, 'description' => $description, 'error' => null];
             }
 
-            $description = $this->postProcess($response['content']);
-            if ($description === '') {
-                return ['ok' => false, 'description' => null, 'error' => '生成结果为空'];
-            }
-
-            $metaMinChars = (int)($this->options->meta_min_chars ?? 30);
-            if (mb_strlen($description, 'UTF-8') < $metaMinChars) {
-                return ['ok' => false, 'description' => null, 'error' => '生成结果过短'];
-            }
-
-            return ['ok' => true, 'description' => $description, 'error' => null];
+            return ['ok' => false, 'description' => null, 'error' => $lastError ?? 'LLM 返回不符合要求'];
         } catch (\Throwable $e) {
             error_log('[LLMSEOTagMeta] MetaDescService::generate error: ' . $e->getMessage());
             return ['ok' => false, 'description' => null, 'error' => '生成失败'];
@@ -179,7 +205,19 @@ class MetaDescService
     {
         $prompt = $this->options->meta_prompt ?? '';
         if ($prompt === '') {
-            $prompt = "基于文章标题、正文和标签，撰写一段150-160字的SEO描述。\n\n标题：{title}\n标签：{tags}\n内容：{content}";
+            $prompt = "基于标题、正文和标签，撰写100-180字的SEO描述，概括文章核心内容。\n"
+                . "\n"
+                . "要求：\n"
+                . "1. 直接输出描述文字，不要任何前缀、解释或 Markdown\n"
+                . "2. 不要复述标题，用自己的语言总结核心内容\n"
+                . "3. 描述应包含文章的关键词，适合搜索引擎展示\n"
+                . "\n"
+                . "【输出格式：纯文本，禁止输出任何非描述性内容】\n"
+                . "示例输出：本文深入分析了...\n"
+                . "\n"
+                . "标题：{title}\n"
+                . "标签：{tags}\n"
+                . "正文：{content}";
         }
         return str_replace(['{title}', '{content}', '{tags}'], [$title, $content, $tags], $prompt);
     }
@@ -190,11 +228,11 @@ class MetaDescService
         $text = trim($text);
         $text = preg_replace('/^[\s"\x{201c}\x{201d}\x{2018}\x{2019}\']+/u', '', $text);
         $text = preg_replace('/[\s"\x{201c}\x{201d}\x{2018}\x{2019}\']+$/u', '', $text);
-        $text = preg_replace('/^(描述|摘要|SEO描述|SEO|简介)[：:]\s*/i', '', $text);
+        $text = preg_replace('/^(描述|摘要|SEO描述|SEO|简介|Meta描述|meta)[：:]\s*/i', '', $text);
+        $text = preg_replace('/^(好的|没问题|以下|下面)[，,\.。\s]*(根据|基于|是).*?(描述|文案)[：:]\s*/iu', '', $text);
         $text = preg_replace('/^>\s*/m', '', $text);
         $text = preg_replace('/\s+/u', ' ', $text);
         $text = trim($text);
-        $text = mb_substr($text, 0, 160, 'UTF-8');
         return $text;
     }
 }

@@ -13,54 +13,53 @@ class JsonHelper
     {
         $text = preg_replace('/^```(?:json)?\s*$/im', '', $text);
 
-        $start = strpos($text, '{');
-        if ($start === false) {
-            return null;
-        }
+        $offset = 0;
+        $textLen = strlen($text);
 
-        $depth = 0;
-        $inString = false;
-        $escape = false;
-        $len = strlen($text);
-        $json = null;
+        while (($start = strpos($text, '{', $offset)) !== false) {
+            $depth = 0;
+            $inString = false;
+            $escape = false;
+            $json = null;
 
-        for ($i = $start; $i < $len; $i++) {
-            $c = $text[$i];
-            if ($inString) {
-                if ($escape) {
-                    $escape = false;
-                } elseif ($c === '\\') {
-                    $escape = true;
-                } elseif ($c === '"') {
-                    $inString = false;
-                }
-            } else {
-                if ($c === '"') {
-                    $inString = true;
-                } elseif ($c === '{') {
-                    $depth++;
-                } elseif ($c === '}') {
-                    $depth--;
-                    if ($depth === 0) {
-                        $json = substr($text, $start, $i - $start + 1);
-                        break;
+            for ($i = $start; $i < $textLen; $i++) {
+                $c = $text[$i];
+                if ($inString) {
+                    if ($escape) {
+                        $escape = false;
+                    } elseif ($c === '\\') {
+                        $escape = true;
+                    } elseif ($c === '"') {
+                        $inString = false;
+                    }
+                } else {
+                    if ($c === '"') {
+                        $inString = true;
+                    } elseif ($c === '{') {
+                        $depth++;
+                    } elseif ($c === '}') {
+                        $depth--;
+                        if ($depth === 0) {
+                            $json = substr($text, $start, $i - $start + 1);
+                            break;
+                        }
                     }
                 }
             }
+
+            if ($json !== null) {
+                $json = preg_replace('/,\s*}/', '}', $json);
+                $json = preg_replace('/,\s*\]/', ']', $json);
+
+                $data = json_decode($json, true);
+                if (is_array($data)) {
+                    return $data;
+                }
+            }
+
+            $offset = $start + 1;
         }
 
-        if ($json === null) {
-            return null;
-        }
-
-        $json = preg_replace('/,\s*}/', '}', $json);
-        $json = preg_replace('/,\s*\]/', ']', $json);
-
-        $data = json_decode($json, true);
-        if (!is_array($data)) {
-            return null;
-        }
-
-        return $data;
+        return null;
     }
 }

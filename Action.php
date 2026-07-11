@@ -15,7 +15,14 @@ if (!defined('__TYPECHO_ROOT_DIR__')) {
     exit;
 }
 
-class Action extends \Typecho\Widget
+require_once __DIR__ . '/lib/ContentCleaner.php';
+require_once __DIR__ . '/lib/JsonHelper.php';
+require_once __DIR__ . '/lib/LLMClient.php';
+require_once __DIR__ . '/lib/TaskService.php';
+require_once __DIR__ . '/lib/MetaDescService.php';
+require_once __DIR__ . '/lib/TagService.php';
+
+class Action extends \Typecho\Widget implements \Widget\ActionInterface
 {
     public function action()
     {
@@ -85,6 +92,13 @@ class Action extends \Typecho\Widget
             case 'get_meta_posts':
                 $this->requireRole('administrator');
                 $this->handleGetMetaPosts();
+                break;
+
+            case 'generate_tags':
+                $this->requirePost();
+                $this->requireToken();
+                $this->requireRole('administrator');
+                $this->handleGenerateTags();
                 break;
 
             default:
@@ -215,6 +229,30 @@ class Action extends \Typecho\Widget
         ]);
     }
 
+    private function handleGenerateTags(): void
+    {
+        $cid = (int) $this->request->get('cid');
+        if (!$cid) {
+            $this->response->throwJson(['ok' => false, 'error' => 'Invalid cid']);
+        }
+        if (!$this->canEditPost($cid)) {
+            $this->response->setStatus(403);
+            $this->response->throwJson(['ok' => false, 'error' => 'Forbidden']);
+        }
+
+        $options = $this->pluginOptions();
+        $service = new TagService($options);
+        $result = $service->enhance($cid);
+
+        $this->response->throwJson([
+            'ok' => !empty($result['ok']),
+            'tags' => $result['tags'] ?? [],
+            'quality' => $result['quality'] ?? null,
+            'reason' => $result['reason'] ?? null,
+            'error' => $result['error'] ?? null,
+        ]);
+    }
+
     private function handleValidateConfig(): void
     {
         $options = $this->pluginOptions();
@@ -234,13 +272,14 @@ class Action extends \Typecho\Widget
         try {
             $client = new LLMClient($options);
             $res = $client->chat(
-                [['role' => 'user', 'content' => 'Reply OK only.']],
+                [['role' => 'user', 'content' => 'Hi']],
                 ['max_tokens' => 10, 'temperature' => 0]
             );
-            $this->response->throwJson([
-                'ok' => !empty($res['ok']),
-                'error' => $res['error'] ?? null,
-            ]);
+            $status = (int) ($res['http_status'] ?? 0);
+            if ($status >= 200 && $status < 300) {
+                $this->response->throwJson(['ok' => true, 'detail' => 'API 可达，配置有效']);
+            }
+            $this->response->throwJson(['ok' => false, 'error' => $res['error'] ?? 'HTTP ' . $status]);
         } catch (\Throwable $e) {
             $this->response->throwJson(['ok' => false, 'error' => $e->getMessage()]);
         }
@@ -248,41 +287,110 @@ class Action extends \Typecho\Widget
 
     private function handleGetMetaPosts(): void
     {
-        $filter = $this->request->get('filter', 'all');
+        $tagFilter = $this->request->get('tag', 'all');    // all, has, no
+        $metaFilter = $this->request->get('meta', 'all');   // all, has, no
+        $qualityFilter = $this->request->get('quality', 'all'); // all, high, medium, low, none
         $page = max(1, (int) $this->request->get('page', 1));
-        $pageSize = 50;
-        $offset = ($page - 1) * $pageSize;
+        $pageSize = 30;
 
         $db = Db::get();
-        $select = $db->select('c.cid', 'c.title', 'c.created', 'c.authorId', 'f.str_value')
+        $select = $db->select('c.cid', 'c.title', 'c.slug', 'c.created', 'c.authorId')
             ->from('table.contents as c')
-            ->join('table.fields as f', 'c.cid = f.cid AND f.name = \'seo_description_llm\'', Db::LEFT_JOIN)
             ->where('c.type = ?', 'post')
             ->where('c.status = ?', 'publish')
-            ->order('c.created', 'DESC')
-            ->offset($offset)
-            ->limit($pageSize);
-
-        if ($filter === 'has') {
-            $select->where('f.str_value IS NOT NULL AND f.str_value <> ?', '');
-        } elseif ($filter === 'no') {
-            $select->where('f.str_value IS NULL OR f.str_value = ?', '');
-        }
+            ->order('c.created', 'DESC');
 
         $rows = $db->fetchAll($select);
-        $posts = [];
+        $cids = array_column($rows, 'cid');
+        $allPosts = [];
+
+        $metaMap = [];
+        $tagMap = [];
+        $qualityMap = [];
+        if (!empty($cids)) {
+            $fields = $db->fetchAll(
+                $db->select('cid', 'str_value')
+                    ->from('table.fields')
+                    ->where('name = ?', 'seo_description_llm')
+                    ->where('cid IN ?', $cids)
+            );
+            foreach ($fields as $f) {
+                $metaMap[(int) $f['cid']] = $f['str_value'] ?? '';
+            }
+
+            $statusRows = $db->fetchAll(
+                $db->select('cid', 'tag_quality', 'tag_reason')
+                    ->from('table.seo_tag_meta_status')
+                    ->where('cid IN ?', $cids)
+            );
+            foreach ($statusRows as $s) {
+                $qualityMap[(int) $s['cid']] = [
+                    'quality' => $s['tag_quality'] ?? '',
+                    'reason' => $s['tag_reason'] ?? '',
+                ];
+            }
+
+            $rels = $db->fetchAll(
+                $db->select('r.cid', 'm.name')
+                    ->from('table.relationships as r')
+                    ->join('table.metas as m', 'r.mid = m.mid AND m.type = \'tag\'', Db::LEFT_JOIN)
+                    ->where('r.cid IN ?', $cids)
+            );
+            foreach ($rels as $rel) {
+                $cid = (int) $rel['cid'];
+                if (!isset($tagMap[$cid])) {
+                    $tagMap[$cid] = [];
+                }
+                if (!empty($rel['name'])) {
+                    $tagMap[$cid][] = $rel['name'];
+                }
+            }
+        }
+
         foreach ($rows as $row) {
-            $desc = $row['str_value'] ?? '';
-            $posts[] = [
-                'cid' => (int) $row['cid'],
+            $cid = (int) $row['cid'];
+            $desc = $metaMap[$cid] ?? '';
+            $tags = $tagMap[$cid] ?? [];
+            $hasMeta = !empty($desc);
+            $hasTags = !empty($tags);
+
+            if ($metaFilter === 'has' && !$hasMeta) continue;
+            if ($metaFilter === 'no' && $hasMeta) continue;
+            if ($tagFilter === 'has' && !$hasTags) continue;
+            if ($tagFilter === 'no' && $hasTags) continue;
+
+            $q = $qualityMap[$cid] ?? [];
+            $quality = $q['quality'] ?? '';
+            if ($qualityFilter === 'none' && $quality !== '') continue;
+            if ($qualityFilter !== 'all' && $qualityFilter !== 'none' && $quality !== $qualityFilter) continue;
+            $allPosts[] = [
+                'cid' => $cid,
                 'title' => $row['title'],
+                'slug' => $row['slug'] ?? '',
                 'date' => date('Y-m-d H:i', (int) $row['created']),
-                'description_preview' => mb_substr($desc, 0, 50),
-                'has_description' => !empty($desc),
+                'tags' => $tags,
+                'has_tags' => $hasTags,
+                'tag_quality' => $q['quality'] ?? '',
+                'tag_reason' => $q['reason'] ?? '',
+                'description_preview' => $desc,
+                'has_description' => $hasMeta,
+                'preview_url' => rtrim(Helper::options()->siteUrl, '/') . '/archives/' . $cid . '.html',
             ];
         }
 
-        $this->response->throwJson(['ok' => true, 'posts' => $posts]);
+        $total = count($allPosts);
+        $totalPages = max(1, (int) ceil($total / $pageSize));
+        $offset = ($page - 1) * $pageSize;
+        $posts = array_slice($allPosts, $offset, $pageSize);
+
+        $this->response->throwJson([
+            'ok' => true,
+            'posts' => $posts,
+            'total' => $total,
+            'pageSize' => $pageSize,
+            'page' => $page,
+            'totalPages' => $totalPages,
+        ]);
     }
 
     private function requireLogin(): void

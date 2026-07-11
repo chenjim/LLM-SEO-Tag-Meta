@@ -35,6 +35,8 @@ class Plugin implements PluginInterface
      */
     public static function activate(): string
     {
+        Helper::removePanel(1, 'LLMSEOTagMeta/panel.php');
+        self::cleanPanelTableDb();
         Helper::addPanel(
             1,
             'LLMSEOTagMeta/panel.php',
@@ -53,6 +55,11 @@ class Plugin implements PluginInterface
         \Typecho\Plugin::factory('Widget\\Base\\Contents')->getDefaultFieldItems = [
             __CLASS__,
             'addMetaDescField'
+        ];
+
+        \Typecho\Plugin::factory('admin/menu.php')->navBar = [
+            __CLASS__,
+            'renderNavBar'
         ];
 
         \Typecho\Plugin::factory('Widget\\Archive')->headerOptions = [
@@ -103,7 +110,7 @@ class Plugin implements PluginInterface
             null,
             'https://api.deepseek.com/v1/chat/completions',
             _t('API Endpoint'),
-            _t('OpenAI 兼容 Chat Completions 完整 endpoint,例如 https://api.deepseek.com/v1/chat/completions')
+            _t('OpenAI 兼容 Chat Completions 完整 endpoint')
         );
         $form->addInput($apiEndpoint->addRule('url', _t('请输入有效的 URL')));
 
@@ -112,7 +119,7 @@ class Plugin implements PluginInterface
             null,
             null,
             _t('API Key'),
-            _t('必填。从 LLM 服务商获取的 API Key')
+            _t('必填。从 LLM 服务商获取')
         );
         $form->addInput($apiKey);
 
@@ -121,7 +128,7 @@ class Plugin implements PluginInterface
             null,
             $cfg['model'],
             _t('模型名'),
-            _t('使用的 LLM 模型名，需与 API Endpoint 匹配')
+            _t('需与 API Endpoint 匹配')
         );
         $form->addInput($model->addRule('required', _t('模型名不能为空')));
 
@@ -129,176 +136,54 @@ class Plugin implements PluginInterface
             'timeout',
             null,
             $cfg['timeout'],
-            _t('请求总超时（秒）'),
-            _t('批量/手动请求超时；发布时同步建议 ≤ 5 秒或开启异步')
+            _t('请求超时（秒）'),
+            _t('reasoning 模型建议 ≥ 120')
         );
         $form->addInput($timeout->addRule('isInteger', _t('必须是整数')));
 
-        $connectTimeout = new Form\Element\Text(
-            'connect_timeout',
-            null,
-            $cfg['connect_timeout'],
-            _t('连接超时（秒）'),
-            _t('建立 TCP 连接的超时时间，单位秒')
-        );
-        $form->addInput($connectTimeout->addRule('isInteger', _t('必须是整数')));
-
         self::addSection($form, _t('Meta 描述设置'));
-
-        $metaRetryCount = new Form\Element\Text(
-            'meta_retry_count',
-            null,
-            $cfg['meta_retry_count'],
-            _t('Meta 描述重试次数'),
-            _t('LLM 调用失败后的重试次数。失败场景：限流/5xx/网络错误')
-        );
-        $form->addInput($metaRetryCount->addRule('isInteger', _t('必须是整数')));
 
         $metaMode = new Form\Element\Radio(
             'meta_mode',
             ['auto' => _t('发布时自动生成'), 'manual' => _t('仅手动')],
             $cfg['meta_mode'],
-            _t('Meta 描述触发模式')
+            _t('触发模式')
         );
         $form->addInput($metaMode);
-
-        $metaPrompt = new Form\Element\Textarea(
-            'meta_prompt',
-            null,
-            self::defaultMetaPrompt(),
-            _t('Meta 描述 Prompt'),
-            _t('支持 {title} {content} {tags} 变量')
-        );
-        $form->addInput($metaPrompt);
-
-        $metaMaxTokens = new Form\Element\Text(
-            'meta_max_tokens',
-            null,
-            $cfg['meta_max_tokens'],
-            _t('Meta 描述 max_tokens'),
-            _t('每次调用允许生成的最大 token 数。150-160 字中文约需 300')
-        );
-        $form->addInput($metaMaxTokens->addRule('isInteger', _t('必须是整数')));
-
-        $metaTemperature = new Form\Element\Text(
-            'meta_temperature',
-            null,
-            $cfg['meta_temperature'],
-            _t('Meta 描述 temperature'),
-            _t('生成创意度，0-2。0 最确定，2 最随机。建议 0.5-0.8')
-        );
-        $form->addInput($metaTemperature->addRule('isFloat', _t('必须是数值')));
 
         $metaMinChars = new Form\Element\Text(
             'meta_min_chars',
             null,
             $cfg['meta_min_chars'],
-            _t('Meta 描述最小有效长度'),
-            _t('生成结果低于此长度则丢弃，避免过短的无意义描述')
+            _t('最少字数'),
+            _t('低于此字数自动重试。默认 100')
         );
         $form->addInput($metaMinChars->addRule('isInteger', _t('必须是整数')));
 
-        $metaAsync = new Form\Element\Radio(
-            'meta_async',
-            ['0' => _t('同步'), '1' => _t('异步子进程')],
-            $cfg['meta_async'],
-            _t('发布时 Meta 生成模式')
-        );
-        $form->addInput($metaAsync);
-
         self::addSection($form, _t('标签增强设置'));
-
-        $tagPrompt = new Form\Element\Textarea(
-            'tag_prompt',
-            null,
-            self::defaultTagPrompt(),
-            _t('标签增强 Prompt'),
-            _t('支持 {title} {content} {existing_tags} {tag_range} 变量')
-        );
-        $form->addInput($tagPrompt);
-
-        $tagRetryCount = new Form\Element\Text(
-            'tag_retry_count',
-            null,
-            $cfg['tag_retry_count'],
-            _t('标签增强重试次数'),
-            _t('LLM 调用失败后的重试次数。标签增强对质量要求高，默认 2 次')
-        );
-        $form->addInput($tagRetryCount->addRule('isInteger', _t('必须是整数')));
 
         $tagRange = new Form\Element\Text(
             'tag_range',
             null,
             $cfg['tag_range'],
             _t('标签数量范围'),
-            _t('格式 min-max，如 4-7 表示最少 4 个最多 7 个')
+            _t('格式 min-max，如 4-7')
         );
         $form->addInput($tagRange->addRule('required', _t('不能为空')));
 
-        $tagBatchSize = new Form\Element\Text(
-            'tag_batch_size',
-            null,
-            $cfg['tag_batch_size'],
-            _t('标签增强每轮篇数'),
-            _t('一次AJAX请求处理的文章数。默认2，推荐1~3。值越小单次越快、不易超时；值越大总轮数越少，但单次响应变慢。')
-        );
-        $form->addInput($tagBatchSize->addRule('isInteger', _t('必须是整数')));
+        foreach (['connect_timeout', 'meta_retry_count', 'tag_retry_count', 'meta_max_tokens',
+            'meta_temperature', 'meta_max_chars', 'meta_async', 'tag_batch_size',
+            'tag_max_tokens', 'tag_temperature', 'tag_content_chars',
+            'meta_batch_concurrency', 'batch_interval_ms', 'meta_content_chars'] as $key) {
+            $form->addInput(new Form\Element\Hidden($key, null, $cfg[$key]));
+        }
 
-        $tagMaxTokens = new Form\Element\Text(
-            'tag_max_tokens',
-            null,
-            $cfg['tag_max_tokens'],
-            _t('标签增强 max_tokens'),
-            _t('标签返回包含 JSON，建议 2048-8192')
-        );
-        $form->addInput($tagMaxTokens->addRule('isInteger', _t('必须是整数')));
-
-        $tagTemperature = new Form\Element\Text(
-            'tag_temperature',
-            null,
-            $cfg['tag_temperature'],
-            _t('标签增强 temperature'),
-            _t('标签推荐应尽量确定，建议 0-0.3')
-        );
-        $form->addInput($tagTemperature->addRule('isFloat', _t('必须是数值')));
-
-        $tagContentChars = new Form\Element\Text(
-            'tag_content_chars',
-            null,
-            $cfg['tag_content_chars'],
-            _t('标签增强正文截取长度'),
-            _t('传给 LLM 的文章正文字数上限。取前 N 字用于标签分析')
-        );
-        $form->addInput($tagContentChars->addRule('isInteger', _t('必须是整数')));
-
-        self::addSection($form, _t('批量任务设置'));
-
-        $metaBatchConcurrency = new Form\Element\Text(
-            'meta_batch_concurrency',
-            null,
-            $cfg['meta_batch_concurrency'],
-            _t('Meta 批量生成最大并发'),
-            _t('批量 Meta 生成时同时发起的请求数。太大可能触发限流')
-        );
-        $form->addInput($metaBatchConcurrency->addRule('isInteger', _t('必须是整数')));
-
-        $batchIntervalMs = new Form\Element\Text(
-            'batch_interval_ms',
-            null,
-            $cfg['batch_interval_ms'],
-            _t('批量请求启动间隔（毫秒）'),
-            _t('批量请求之间的启动间隔，单位毫秒。防止请求队列堆积')
-        );
-        $form->addInput($batchIntervalMs->addRule('isInteger', _t('必须是整数')));
-
-        $metaContentChars = new Form\Element\Text(
-            'meta_content_chars',
-            null,
-            $cfg['meta_content_chars'],
-            _t('Meta 描述正文截取长度'),
-            _t('传给 LLM 的文章正文字数上限。取前 N 字用于生成描述')
-        );
-        $form->addInput($metaContentChars->addRule('isInteger', _t('必须是整数')));
+        $panelLink = new \Typecho\Widget\Helper\Layout();
+        $panelLink->html('<p style="text-align:right;margin-top:20px"><button type="button" onclick="window.location.href=\''
+            . htmlspecialchars(Helper::options()->adminUrl . 'extending.php?panel=LLMSEOTagMeta%2Fpanel.php', ENT_QUOTES)
+            . '\'" class="btn primary">'
+            . _t('打开面板') . '</button></p>');
+        $form->addItem($panelLink);
     }
 
     /**
@@ -478,13 +363,26 @@ class Plugin implements PluginInterface
     }
 
     /**
+     * 导航栏注入面板入口
+     */
+    public static function renderNavBar(): void
+    {
+        $panelUrl = rtrim(Helper::options()->adminUrl, '/') . '/extending.php?panel=LLMSEOTagMeta%2Fpanel.php';
+        echo '<a href="' . htmlspecialchars($panelUrl) . '" title="' . _t('AI 标签增强与 SEO 描述') . '">LLM SEO</a>';
+    }
+
+    /**
      * 注入后台公共资源
      */
     public static function injectAdminAssets(string $header): string
     {
         $url = Helper::options()->pluginUrl . '/LLMSEOTagMeta/assets';
-        $header .= "\n" . '<link rel="stylesheet" type="text/css" href="' . $url . '/admin.css" />';
-        $header .= "\n" . '<script src="' . $url . '/admin.js"></script>';
+        $v = '?v=' . max(
+            filemtime(__DIR__ . '/assets/admin.css'),
+            filemtime(__DIR__ . '/assets/admin.js')
+        );
+        $header .= "\n" . '<link rel="stylesheet" type="text/css" href="' . $url . '/admin.css' . $v . '" />';
+        $header .= "\n" . '<script src="' . $url . '/admin.js' . $v . '"></script>';
         return $header;
     }
 
@@ -509,6 +407,62 @@ class Plugin implements PluginInterface
             PRIMARY KEY (`cid`)
         );";
         $db->query($sql);
+    }
+
+    /**
+     * 从 DB panelTable 中清理本插件的所有残留面板条目
+     */
+    private static function cleanPanelTableDb(): void
+    {
+        try {
+            $db = Db::get();
+            $row = $db->fetchRow($db->select()->from('table.options')
+                ->where('name = ?', 'panelTable'));
+            if (empty($row) || empty($row['value'])) {
+                return;
+            }
+
+            $data = json_decode($row['value'], true);
+            if (!is_array($data)) {
+                return;
+            }
+
+            $changed = false;
+
+            if (isset($data['child']) && is_array($data['child'])) {
+                foreach ($data['child'] as $menuKey => &$children) {
+                    if (!is_array($children)) continue;
+                    foreach ($children as $idx => $item) {
+                        if (!is_array($item) || empty($item[2])) continue;
+                        if (strpos($item[2], 'LLMSEOTagMeta') !== false) {
+                            unset($children[$idx]);
+                            $changed = true;
+                        }
+                    }
+                    $children = array_values($children);
+                    if (empty($children)) {
+                        unset($data['child'][$menuKey]);
+                    }
+                }
+            }
+
+            if (isset($data['file']) && is_array($data['file'])) {
+                foreach ($data['file'] as $key => $path) {
+                    if (strpos($path, 'LLMSEOTagMeta') !== false) {
+                        unset($data['file'][$key]);
+                        $changed = true;
+                    }
+                }
+            }
+
+            if ($changed) {
+                $db->query($db->update('table.options')
+                    ->rows(['value' => json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)])
+                    ->where('name = ?', 'panelTable'));
+            }
+        } catch (\Throwable $e) {
+            error_log('[LLMSEOTagMeta] cleanPanelTableDb error: ' . $e->getMessage());
+        }
     }
 
     /**
@@ -566,19 +520,20 @@ class Plugin implements PluginInterface
             'api_endpoint' => 'https://api.deepseek.com/v1/chat/completions',
             'api_key' => '',
             'model' => 'deepseek-v4-flash',
-            'timeout' => '30',
+            'timeout' => '120',
             'connect_timeout' => '5',
             'meta_retry_count' => '1',
             'tag_retry_count' => '2',
             'meta_mode' => 'auto',
-            'meta_max_tokens' => '300',
+            'meta_max_tokens' => '16384',
             'meta_temperature' => '0.7',
-            'meta_min_chars' => '30',
+            'meta_min_chars' => '100',
+            'meta_max_chars' => '180',
             'meta_async' => '1',
             'tag_range' => '4-7',
             'tag_batch_size' => '2',
-            'tag_max_tokens' => '4096',
-            'tag_temperature' => '0.1',
+            'tag_max_tokens' => '16384',
+            'tag_temperature' => '0',
             'tag_content_chars' => '5000',
             'meta_batch_concurrency' => '3',
             'batch_interval_ms' => '800',
@@ -591,14 +546,16 @@ class Plugin implements PluginInterface
      */
     private static function defaultMetaPrompt(): string
     {
-        return "基于文章标题、正文和标签，撰写一段150-160字的SEO描述。\n"
+        return "基于标题、正文和标签，撰写100-180字的SEO描述，概括文章核心内容。\n"
+            . "\n"
             . "要求：\n"
-            . "1. 只返回描述内容，不要解释。\n"
-            . "2. 不要使用 Markdown。\n"
-            . "3. 不要返回“描述：”等前缀。\n"
-            . "4. 避免夸张营销语。\n"
-            . "5. 描述应准确概括文章主题，并适合搜索结果展示。\n"
-            . "6. 不要只是复述文章标题。\n\n"
+            . "1. 直接输出描述文字，不要任何前缀、解释或 Markdown\n"
+            . "2. 不要复述标题，用自己的语言总结核心内容\n"
+            . "3. 描述应包含文章的关键词，适合搜索引擎展示\n"
+            . "\n"
+            . "【输出格式：纯文本，禁止输出任何非描述性内容】\n"
+            . "示例输出：本文深入分析了...\n"
+            . "\n"
             . "标题：{title}\n"
             . "标签：{tags}\n"
             . "内容：{content}";
@@ -614,8 +571,8 @@ class Plugin implements PluginInterface
             . "1. 推荐 {tag_range} 个标签。\n"
             . "2. 优先复用现有标签库中的标签。\n"
             . "3. 可以创建少量新标签，但必须简洁、稳定、可复用。\n"
-            . "4. 标签应有 SEO/GEO 价值。\n"
-            . "5. 不要推荐过宽泛、一次性、无复用价值的标签。\n"
+            . "4. 标签必须有 SEO/GEO 价值，但不要推荐描述性分类词。禁止推荐：教程、指南、配置、实践、避坑、分享、总结、入门、进阶、高级、技巧、详解、实战、笔记、心得。\n"
+            . "5. 标签应为具体技术名词或明确的人/产品/品牌名（如：Kotlin、AOSP、Perfetto、Claude）。\n"
             . "6. 返回严格 JSON，不要 Markdown，不要解释。\n\n"
             . "返回格式：\n"
             . "{\n"

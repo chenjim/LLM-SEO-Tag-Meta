@@ -1,10 +1,4 @@
 <?php
-/**
- * LLM SEO Tag Meta - 后台总面板
- *
- * @package LLMSEOTagMeta
- */
-
 $pageTitle = _t('LLM SEO Tag Meta');
 if (!isset($menu->title)) {
     $menu->title = $pageTitle;
@@ -12,140 +6,121 @@ if (!isset($menu->title)) {
 include_once __TYPECHO_ROOT_DIR__ . '/admin/header.php';
 include_once __TYPECHO_ROOT_DIR__ . '/admin/menu.php';
 
-$assetsUrl = rtrim(\Utils\Helper::options()->pluginUrl, '/') . '/LLMSEOTagMeta/assets';
-echo '<link rel="stylesheet" type="text/css" href="' . $assetsUrl . '/admin.css" />';
-echo '<script src="' . $assetsUrl . '/admin.js"></script>';
-
 $options = \Utils\Helper::options()->plugin('LLMSEOTagMeta');
-$actionUrl = rtrim(\Utils\Helper::options()->index, '/') . '/action/llm-seo-tag-meta';
+$adminUrl = rtrim(\Utils\Helper::options()->adminUrl, '/') . '/';
+$actionBase = rtrim(\Utils\Helper::options()->index, '/');
 $token = \Utils\Helper::security()->getToken('llm-seo-tag-meta');
-$initialStats = @\TypechoPlugin\LLMSEOTagMeta\TaskService::getStats();
-?>
 
-<script type="text/javascript">
-window.LLMSEOTagMeta = {
-    actionUrl: '<?php echo htmlspecialchars($actionUrl, ENT_QUOTES, 'UTF-8'); ?>',
-    token: '<?php echo htmlspecialchars($token, ENT_QUOTES, 'UTF-8'); ?>',
-    config: {
-        tag_batch_size: <?php echo (int) ($options->tag_batch_size ?? 2); ?>,
-        meta_batch_concurrency: <?php echo (int) ($options->meta_batch_concurrency ?? 3); ?>,
-        batch_interval_ms: <?php echo (int) ($options->batch_interval_ms ?? 800); ?>
-    },
-    initialStats: <?php echo json_encode($initialStats, JSON_UNESCAPED_UNICODE); ?>
-};
-</script>
+// 进入面板时自动同步，确保状态表与已发布文章一致
+@\TypechoPlugin\LLMSEOTagMeta\TaskService::syncPosts();
+
+$stats = @\TypechoPlugin\LLMSEOTagMeta\TaskService::getStats();
+$v = '?v=' . max(
+    filemtime(__DIR__ . '/assets/admin.css'),
+    filemtime(__DIR__ . '/assets/admin.js')
+) . '&_=' . time();
+$assetsBase = rtrim(\Utils\Helper::options()->pluginUrl, '/') . '/LLMSEOTagMeta/assets';
+echo '<link rel="stylesheet" type="text/css" href="' . $assetsBase . '/admin.css' . $v . '" />';
+echo '<script src="' . $assetsBase . '/admin.js' . $v . '"></script>';
+?>
 
 <div class="main" role="main">
     <div class="body container">
-        <h2><?php _e('LLM SEO Tag Meta'); ?></h2>
-
-        <div class="llm-seo-tabs">
-            <button type="button" class="llm-seo-tab active" data-tab="overview"><?php _e('总览'); ?></button>
-            <button type="button" class="llm-seo-tab" data-tab="tags"><?php _e('标签增强'); ?></button>
-            <button type="button" class="llm-seo-tab" data-tab="meta"><?php _e('Meta 批量'); ?></button>
+        <div class="typecho-page-title">
+            <h2><?php _e('LLM SEO Tag Meta'); ?></h2>
         </div>
+        <div class="row typecho-page-main">
+            <div class="col-mb-12">
 
-        <!-- 总览 -->
-        <div id="llm-seo-tab-overview" class="llm-seo-panel active">
-            <div class="llm-seo-cards" id="llm-seo-stats">
-                <div class="llm-seo-card">
-                    <span class="llm-seo-card-label"><?php _e('已发布文章'); ?></span>
-                    <span class="llm-seo-card-value" data-key="total_posts">0</span>
+                <!-- info bar -->
+                <div class="llm-seo-infobar">
+                    <span class="llm-seo-infobar-item">Endpoint: <?php echo htmlspecialchars(mb_substr($options->api_endpoint ?? '', 0, 45, 'UTF-8'), ENT_QUOTES); ?></span>
+                    <span class="llm-seo-infobar-item">Model: <?php echo htmlspecialchars($options->model ?? '', ENT_QUOTES); ?></span>
+                    <span class="llm-seo-infobar-right">
+                        <button type="button" id="llm-seo-validate" class="btn btn-xs"><?php _e('校验配置'); ?></button>
+                        <a href="<?php echo htmlspecialchars($adminUrl . 'options-plugin.php?config=LLMSEOTagMeta', ENT_QUOTES); ?>" class="btn btn-xs"><?php _e('插件设置'); ?></a>
+                        <span id="llm-seo-status"></span>
+                    </span>
                 </div>
-                <div class="llm-seo-card">
-                    <span class="llm-seo-card-label"><?php _e('标签待处理'); ?></span>
-                    <span class="llm-seo-card-value" data-key="tag_pending">0</span>
+
+                <!-- stats -->
+                <div class="llm-seo-stats" id="llm-seo-stats">
+                    <span><?php _e('文章'); ?>: <strong data-key="total_posts"><?php echo (int)($stats['total_posts'] ?? 0); ?></strong></span>
+                    <span><?php _e('有标签'); ?>: <strong data-key="tag_actual"><?php echo (int)($stats['tag_actual'] ?? 0); ?></strong></span>
+                    <span><?php _e('有描述'); ?>: <strong data-key="meta_actual"><?php echo (int)($stats['meta_actual'] ?? 0); ?></strong></span>
                 </div>
-                <div class="llm-seo-card">
-                    <span class="llm-seo-card-label"><?php _e('标签完成'); ?></span>
-                    <span class="llm-seo-card-value" data-key="tag_done">0</span>
+
+                <!-- filters + batch actions -->
+                <div class="typecho-list-operate clearfix">
+                    <div class="operate">
+                        <label class="llm-seo-inline"><?php _e('标签'); ?>:
+                            <select id="llm-seo-filter-tag">
+                                <option value="all"><?php _e('全部'); ?></option>
+                                <option value="has"><?php _e('有'); ?></option>
+                                <option value="no"><?php _e('无'); ?></option>
+                            </select>
+                        </label>
+                        <label class="llm-seo-inline">Meta:
+                            <select id="llm-seo-filter-meta">
+                                <option value="all"><?php _e('全部'); ?></option>
+                                <option value="has"><?php _e('有'); ?></option>
+                                <option value="no"><?php _e('无'); ?></option>
+                            </select>
+                        </label>
+                        <label class="llm-seo-inline"><?php _e('质量'); ?>:
+                            <select id="llm-seo-filter-quality">
+                                <option value="all"><?php _e('全部'); ?></option>
+                                <option value="high">high</option>
+                                <option value="medium">medium</option>
+                                <option value="low">low</option>
+                                <option value="none"><?php _e('无评估'); ?></option>
+                            </select>
+                        </label>
+                        <button type="button" id="llm-seo-batch-tags" class="btn btn-s primary"><?php _e('批量生成标签'); ?></button>
+                        <button type="button" id="llm-seo-batch-meta" class="btn btn-s primary"><?php _e('批量生成Meta'); ?></button>
+                        <span id="llm-seo-batch-status"></span>
+                    </div>
                 </div>
-                <div class="llm-seo-card">
-                    <span class="llm-seo-card-label"><?php _e('Meta 待处理'); ?></span>
-                    <span class="llm-seo-card-value" data-key="meta_pending">0</span>
+
+                <!-- progress -->
+                <div class="llm-seo-progress" id="llm-seo-progress">
+                    <div class="llm-seo-progress-bar" id="llm-seo-progress-bar" style="width:0%">0%</div>
                 </div>
-                <div class="llm-seo-card">
-                    <span class="llm-seo-card-label"><?php _e('Meta 完成'); ?></span>
-                    <span class="llm-seo-card-value" data-key="meta_done">0</span>
-                </div>
-                <div class="llm-seo-card">
-                    <span class="llm-seo-card-label"><?php _e('标签失败'); ?></span>
-                    <span class="llm-seo-card-value" data-key="tag_failed">0</span>
-                </div>
-            </div>
 
-            <div class="llm-seo-actions">
-                <button type="button" id="llm-seo-sync-posts" class="btn primary"><?php _e('同步文章'); ?></button>
-                <button type="button" id="llm-seo-validate-config" class="btn"><?php _e('校验配置'); ?></button>
-                <span id="llm-seo-overview-status"></span>
-            </div>
-
-            <div class="llm-seo-config-summary">
-                <p><strong><?php _e('API Endpoint'); ?>: </strong><?php echo htmlspecialchars($options->api_endpoint ?? '', ENT_QUOTES, 'UTF-8'); ?></p>
-                <p><strong><?php _e('模型'); ?>: </strong><?php echo htmlspecialchars($options->model ?? '', ENT_QUOTES, 'UTF-8'); ?></p>
-            </div>
-        </div>
-
-        <!-- 标签增强 -->
-        <div id="llm-seo-tab-tags" class="llm-seo-panel">
-            <div class="llm-seo-actions">
-                <button type="button" id="llm-seo-start-tags" class="btn primary"><?php _e('开始标签增强'); ?></button>
-                <button type="button" id="llm-seo-pause-tags" class="btn" disabled><?php _e('暂停'); ?></button>
-                <button type="button" id="llm-seo-reset-tags" class="btn"><?php _e('重置状态'); ?></button>
-            </div>
-
-            <div class="llm-seo-progress">
-                <div class="llm-seo-progress-bar" id="llm-seo-tags-progress" style="width: 0%;">0%</div>
-            </div>
-
-            <div class="llm-seo-log" id="llm-seo-tags-log"></div>
-
-            <div class="llm-seo-summary" id="llm-seo-tags-summary">
-                <h4><?php _e('质量汇总'); ?></h4>
-                <div id="llm-seo-tags-quality"></div>
-                <h4><?php _e('失败/跳过'); ?></h4>
-                <ul id="llm-seo-tags-failures"></ul>
-            </div>
-        </div>
-
-        <!-- Meta 批量 -->
-        <div id="llm-seo-tab-meta" class="llm-seo-panel">
-            <div class="llm-seo-actions">
-                <label>
-                    <?php _e('筛选'); ?>:
-                    <select id="llm-seo-meta-filter">
-                        <option value="all"><?php _e('全部'); ?></option>
-                        <option value="no"><?php _e('无描述'); ?></option>
-                        <option value="has"><?php _e('有描述'); ?></option>
-                    </select>
-                </label>
-                <button type="button" id="llm-seo-meta-select-all" class="btn"><?php _e('全选'); ?></button>
-                <button type="button" id="llm-seo-meta-generate" class="btn primary"><?php _e('批量生成选中'); ?></button>
-                <span id="llm-seo-meta-status"></span>
-            </div>
-
-            <div class="llm-seo-progress">
-                <div class="llm-seo-progress-bar" id="llm-seo-meta-progress" style="width: 0%;">0%</div>
-            </div>
-
-            <div class="llm-seo-table-wrap">
-                <table class="llm-seo-table" id="llm-seo-meta-table">
+                <!-- article table -->
+                <table class="typecho-list-table" id="llm-seo-table">
+                    <colgroup>
+                        <col width="32px"><col width="*"><col width="130px">
+                    </colgroup>
                     <thead>
                         <tr>
-                            <th><input type="checkbox" id="llm-seo-meta-check-all"></th>
-                            <th><?php _e('标题'); ?></th>
-                            <th><?php _e('日期'); ?></th>
-                            <th><?php _e('描述预览'); ?></th>
+                            <th class="llm-seo-check-col"><input type="checkbox" id="llm-seo-check-all" class="typecho-table-select-all"></th>
+                            <th><?php _e('内容'); ?></th>
                             <th><?php _e('操作'); ?></th>
                         </tr>
                     </thead>
-                    <tbody>
-                        <!-- JS 填充 -->
-                    </tbody>
+                    <tbody></tbody>
                 </table>
+
+                <div class="llm-seo-pagination" id="llm-seo-pagination"></div>
+
             </div>
         </div>
     </div>
 </div>
+
+<script>
+window.LLMSEOTagMeta = {
+    adminUrl: <?php echo json_encode($adminUrl); ?>,
+    actionBase: <?php echo json_encode($actionBase); ?>,
+    token: <?php echo json_encode($token); ?>,
+    config: {
+        tag_batch_size: <?php echo (int)($options->tag_batch_size ?? 2); ?>,
+        meta_batch_concurrency: <?php echo (int)($options->meta_batch_concurrency ?? 3); ?>,
+        batch_interval_ms: <?php echo (int)($options->batch_interval_ms ?? 800); ?>
+    },
+    initialStats: <?php echo json_encode($stats, JSON_UNESCAPED_UNICODE); ?>
+};
+</script>
 
 <?php include __TYPECHO_ROOT_DIR__ . '/admin/footer.php'; ?>
