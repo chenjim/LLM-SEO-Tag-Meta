@@ -128,6 +128,7 @@ class MetaDescService
                         ->where('cid = ?', $cid)
                         ->where('name = ?', 'seo_description_llm')
                 );
+                TaskService::touchPostModified($cid);
                 return true;
             }
 
@@ -141,6 +142,7 @@ class MetaDescService
                     'float_value' => 0,
                 ])
             );
+            TaskService::touchPostModified($cid);
             return true;
         } catch (\Throwable $e) {
             error_log('[LLMSEOTagMeta] MetaDescService::save error: ' . $e->getMessage());

@@ -243,6 +243,17 @@ class TaskService
         $db->query($db->update('table.seo_tag_meta_status')->rows($rows)->where('cid = ?', $cid));
     }
 
+    // 同步更新文章修改时间，便于 RSS/sitemap 感知内容变更
+    public static function touchPostModified(int $cid): void
+    {
+        try {
+            $db = Db::get();
+            $db->query($db->update('table.contents')->rows(['modified' => time()])->where('cid = ?', $cid));
+        } catch (\Throwable $e) {
+            error_log('[LLMSEOTagMeta] TaskService::touchPostModified error: ' . $e->getMessage());
+        }
+    }
+
     public static function resetTagStatus(): void
     {
         $db = Db::get();

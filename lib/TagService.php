@@ -171,6 +171,7 @@ class TagService
 
                 $this->updateTagCounts();
 
+                TaskService::touchPostModified($cid);
                 TaskService::updateTagStatus($cid, 'done', $quality, $reason);
                 $result['ok'] = true;
                 $result['tags'] = $tags;
