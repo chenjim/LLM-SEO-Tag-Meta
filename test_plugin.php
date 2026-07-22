@@ -350,8 +350,135 @@ test('TagService::enhance returns error for non-existent post', function () {
 // Cleanup test data
 $db->query($db->delete('table.seo_tag_meta_status')->where('cid > 999990'));
 
-// ============ 10. Plugin activation ============
-echo "\n--- 10. Plugin Activation ---\n";
+// ============ 10. Action class ============
+echo "\n--- 10. Action Class ---\n";
+require $pluginDir . '/Action.php';
+
+test('Action class exists and implements ActionInterface', function () {
+    assertTrue(class_exists('TypechoPlugin\LLMSEOTagMeta\Action'));
+    $ref = new ReflectionClass('TypechoPlugin\LLMSEOTagMeta\Action');
+    assertTrue($ref->implementsInterface('Widget\ActionInterface'));
+});
+
+test('Action class has get_meta_posts handler', function () {
+    $ref = new ReflectionMethod('TypechoPlugin\LLMSEOTagMeta\Action', 'handleGetMetaPosts');
+    assertTrue($ref->isPrivate(), 'handleGetMetaPosts should be private');
+});
+
+// Helper to invoke handleGetMetaPosts without going through action() (avoids login/role checks)
+class TestableActionResponse extends \Typecho\Widget\Response
+{
+    public $captured = null;
+
+    public function throwJson($message): void
+    {
+        $this->captured = $message;
+    }
+}
+
+function invokeGetMetaPosts(array $params): array
+{
+    $httpRequest = \Typecho\Request::getInstance();
+    $httpResponse = \Typecho\Response::getInstance();
+    $widgetRequest = new \Typecho\Widget\Request($httpRequest, new \Typecho\Config($params));
+    $widgetResponse = new TestableActionResponse($httpRequest, $httpResponse);
+
+    $ref = new ReflectionClass('TypechoPlugin\LLMSEOTagMeta\Action');
+    $action = $ref->newInstanceWithoutConstructor();
+
+    $propRequest = $ref->getProperty('request');
+    $propRequest->setAccessible(true);
+    $propRequest->setValue($action, $widgetRequest);
+
+    $propResponse = $ref->getProperty('response');
+    $propResponse->setAccessible(true);
+    $propResponse->setValue($action, $widgetResponse);
+
+    $method = $ref->getMethod('handleGetMetaPosts');
+    $method->setAccessible(true);
+    $method->invoke($action);
+
+    return $widgetResponse->captured ?? [];
+}
+
+function insertActionTestPost($db, $cid, $title, $slug, $created): void
+{
+    $db->query($db->delete('table.contents')->where('cid = ?', $cid));
+    $db->query($db->insert('table.contents')->rows([
+        'cid' => $cid,
+        'title' => $title,
+        'slug' => $slug,
+        'created' => $created,
+        'type' => 'post',
+        'status' => 'publish',
+        'authorId' => 1,
+    ]));
+}
+
+function cleanupActionTestPosts($db): void
+{
+    $db->query($db->delete('table.contents')->where('cid IN ?', [999991, 999992, 999993]));
+}
+
+test('handleGetMetaPosts filters by title', function () use ($db) {
+    insertActionTestPost($db, 999991, 'LLMSEO Kotlin Article', 'llmseo-article-one', 9999999990);
+    insertActionTestPost($db, 999992, 'LLMSEO Article Two', 'llmseo-ebpf-unique-slug', 9999999991);
+
+    $result = invokeGetMetaPosts(['q' => 'Kotlin', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
+    assertTrue(!empty($result['ok']), 'response should be ok');
+    $cids = array_column($result['posts'] ?? [], 'cid');
+    assertTrue(in_array(999991, $cids), 'should include post with Kotlin in title');
+    assertTrue(!in_array(999992, $cids), 'should not include post without Kotlin');
+});
+
+test('handleGetMetaPosts filters by slug', function () {
+    $result = invokeGetMetaPosts(['q' => 'ebpf-unique', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
+    assertTrue(!empty($result['ok']), 'response should be ok');
+    $cids = array_column($result['posts'] ?? [], 'cid');
+    assertTrue(in_array(999992, $cids), 'should include post with matching slug');
+    assertTrue(!in_array(999991, $cids), 'should not include post without matching slug');
+});
+
+test('handleGetMetaPosts filters by Chinese title', function () use ($db) {
+    insertActionTestPost($db, 999993, 'LLMSEO 中文测试', '', 9999999992);
+
+    $result = invokeGetMetaPosts(['q' => '中文', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
+    assertTrue(!empty($result['ok']), 'response should be ok');
+    $cids = array_column($result['posts'] ?? [], 'cid');
+    assertTrue(in_array(999993, $cids), 'should include post with Chinese title match');
+    assertTrue(!in_array(999991, $cids), 'should not include unrelated posts');
+});
+
+test('preview_url uses slug and falls back to cid', function () {
+    $result = invokeGetMetaPosts(['q' => 'LLMSEO', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
+    assertTrue(!empty($result['ok']), 'response should be ok');
+
+    $postsByCid = [];
+    foreach ($result['posts'] ?? [] as $post) {
+        $postsByCid[(int) $post['cid']] = $post;
+    }
+
+    assertTrue(isset($postsByCid[999991]), 'should have slug post');
+    assertTrue(strpos($postsByCid[999991]['preview_url'], '/archives/llmseo-article-one.html') !== false,
+        'preview_url should use slug: ' . ($postsByCid[999991]['preview_url'] ?? 'missing'));
+
+    assertTrue(isset($postsByCid[999993]), 'should have empty-slug post');
+    assertTrue(strpos($postsByCid[999993]['preview_url'], '/archives/999993.html') !== false,
+        'preview_url should fall back to cid: ' . ($postsByCid[999993]['preview_url'] ?? 'missing'));
+});
+
+test('handleGetMetaPosts search is case-insensitive', function () {
+    $result = invokeGetMetaPosts(['q' => 'KOTLIN', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
+    assertTrue(!empty($result['ok']), 'response should be ok');
+    $cids = array_column($result['posts'] ?? [], 'cid');
+    assertTrue(in_array(999991, $cids), 'should match case-insensitively');
+});
+
+// Cleanup after Action tests
+cleanupActionTestPosts($db);
+
+// ============ 11. Plugin activation ============
+echo "\n--- 11. Plugin Activation ---\n";
 test('activate() runs without error', function () {
     $msg = TypechoPlugin\LLMSEOTagMeta\Plugin::activate();
     assertTrue(is_string($msg), 'activate should return string message');

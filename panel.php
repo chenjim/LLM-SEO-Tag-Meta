@@ -67,6 +67,9 @@ echo '<script src="' . $assetsBase . '/admin.js' . $v . '"></script>';
                                 <option value="no"><?php _e('无'); ?></option>
                             </select>
                         </label>
+                        <label class="llm-seo-inline"><?php _e('搜索'); ?>:
+                            <input type="text" id="llm-seo-search" class="text-s" placeholder="<?php _e('标题 / slug'); ?>">
+                        </label>
                         <label class="llm-seo-inline"><?php _e('质量'); ?>:
                             <select id="llm-seo-filter-quality">
                                 <option value="all"><?php _e('全部'); ?></option>

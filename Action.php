@@ -290,6 +290,8 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
         $tagFilter = $this->request->get('tag', 'all');    // all, has, no
         $metaFilter = $this->request->get('meta', 'all');   // all, has, no
         $qualityFilter = $this->request->get('quality', 'all'); // all, high, medium, low, none
+        $search = trim($this->request->get('q', ''));
+        $searchLower = $search !== '' ? mb_strtolower($search, 'UTF-8') : '';
         $page = max(1, (int) $this->request->get('page', 1));
         $pageSize = 30;
 
@@ -359,10 +361,18 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
             if ($tagFilter === 'has' && !$hasTags) continue;
             if ($tagFilter === 'no' && $hasTags) continue;
 
+            if ($searchLower !== '') {
+                $haystack = mb_strtolower(($row['title'] ?? '') . ' ' . ($row['slug'] ?? ''), 'UTF-8');
+                if (mb_strpos($haystack, $searchLower, 0, 'UTF-8') === false) {
+                    continue;
+                }
+            }
+
             $q = $qualityMap[$cid] ?? [];
             $quality = $q['quality'] ?? '';
             if ($qualityFilter === 'none' && $quality !== '') continue;
             if ($qualityFilter !== 'all' && $qualityFilter !== 'none' && $quality !== $qualityFilter) continue;
+            $slug = !empty($row['slug']) ? $row['slug'] : $cid;
             $allPosts[] = [
                 'cid' => $cid,
                 'title' => $row['title'],
@@ -374,7 +384,7 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
                 'tag_reason' => $q['reason'] ?? '',
                 'description_preview' => $desc,
                 'has_description' => $hasMeta,
-                'preview_url' => rtrim(Helper::options()->siteUrl, '/') . '/archives/' . $cid . '.html',
+                'preview_url' => rtrim(Helper::options()->siteUrl, '/') . '/archives/' . $slug . '.html',
             ];
         }
 

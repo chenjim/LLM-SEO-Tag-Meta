@@ -40,6 +40,7 @@ document.addEventListener('DOMContentLoaded', function () {
     var filterTag = el('llm-seo-filter-tag');
     var filterMeta = el('llm-seo-filter-meta');
     var filterQuality = el('llm-seo-filter-quality');
+    var searchInput = el('llm-seo-search');
     var checkAll = el('llm-seo-check-all');
     var progress = el('llm-seo-progress');
     var progressBar = el('llm-seo-progress-bar');
@@ -160,6 +161,7 @@ document.addEventListener('DOMContentLoaded', function () {
             tag: filterTag ? filterTag.value : 'all',
             meta: filterMeta ? filterMeta.value : 'all',
             quality: filterQuality ? filterQuality.value : 'all',
+            q: searchInput ? (searchInput.value || '').trim() : '',
             page: page
         };
         get('get_meta_posts', p).then(function (res) {
@@ -200,9 +202,24 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    var searchTimer = null;
+    function debounceSearch() {
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () { loadPosts(1); }, 300);
+    }
+
     if (filterTag) filterTag.addEventListener('change', function () { loadPosts(1); });
     if (filterMeta) filterMeta.addEventListener('change', function () { loadPosts(1); });
     if (filterQuality) filterQuality.addEventListener('change', function () { loadPosts(1); });
+    if (searchInput) {
+        searchInput.addEventListener('input', debounceSearch);
+        searchInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+                if (searchTimer) clearTimeout(searchTimer);
+                loadPosts(1);
+            }
+        });
+    }
     if (checkAll) checkAll.addEventListener('change', function () {
         var c = checkAll.checked;
         document.querySelectorAll('.llm-seo-row-check').forEach(function (cb) { cb.checked = c; });
