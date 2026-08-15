@@ -372,7 +372,6 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
             $quality = $q['quality'] ?? '';
             if ($qualityFilter === 'none' && $quality !== '') continue;
             if ($qualityFilter !== 'all' && $qualityFilter !== 'none' && $quality !== $qualityFilter) continue;
-            $slug = !empty($row['slug']) ? $row['slug'] : $cid;
             $allPosts[] = [
                 'cid' => $cid,
                 'title' => $row['title'],
@@ -384,7 +383,7 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
                 'tag_reason' => $q['reason'] ?? '',
                 'description_preview' => $desc,
                 'has_description' => $hasMeta,
-                'preview_url' => rtrim(Helper::options()->siteUrl, '/') . '/archives/' . $slug . '.html',
+                'preview_url' => rtrim(Helper::options()->siteUrl, '/') . '/archives/' . $cid . '.html',
             ];
         }
 

@@ -449,7 +449,7 @@ test('handleGetMetaPosts filters by Chinese title', function () use ($db) {
     assertTrue(!in_array(999991, $cids), 'should not include unrelated posts');
 });
 
-test('preview_url uses slug and falls back to cid', function () {
+test('preview_url always uses cid permalink', function () {
     $result = invokeGetMetaPosts(['q' => 'LLMSEO', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
     assertTrue(!empty($result['ok']), 'response should be ok');
 
@@ -459,12 +459,12 @@ test('preview_url uses slug and falls back to cid', function () {
     }
 
     assertTrue(isset($postsByCid[999991]), 'should have slug post');
-    assertTrue(strpos($postsByCid[999991]['preview_url'], '/archives/llmseo-article-one.html') !== false,
-        'preview_url should use slug: ' . ($postsByCid[999991]['preview_url'] ?? 'missing'));
+    assertTrue(strpos($postsByCid[999991]['preview_url'], '/archives/999991.html') !== false,
+        'preview_url should use cid: ' . ($postsByCid[999991]['preview_url'] ?? 'missing'));
 
     assertTrue(isset($postsByCid[999993]), 'should have empty-slug post');
     assertTrue(strpos($postsByCid[999993]['preview_url'], '/archives/999993.html') !== false,
-        'preview_url should fall back to cid: ' . ($postsByCid[999993]['preview_url'] ?? 'missing'));
+        'preview_url should use cid: ' . ($postsByCid[999993]['preview_url'] ?? 'missing'));
 });
 
 test('handleGetMetaPosts search is case-insensitive', function () {
