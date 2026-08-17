@@ -11,28 +11,41 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
-$_SERVER['HTTP_HOST'] = 'localhost';
+// 站点 URL:--url= 参数 > 环境变量 LLMSEO_URL_PREFIX;缺省不定义(保持原插件行为)。
+// CLI 下 getUrlPrefix() 返回 null 会致 rootUrl 残缺 -> Cookie 500,用 __TYPECHO_URL_PREFIX__ 绕过。
+$cliUrlPrefix = '';
+foreach ($argv as $arg) {
+    if (strpos((string)$arg, '--url=') === 0) {
+        $cliUrlPrefix = substr((string)$arg, 6);
+        break;
+    }
+}
+$urlPrefix = $cliUrlPrefix !== '' ? $cliUrlPrefix : (string) getenv('LLMSEO_URL_PREFIX');
+
+$host = (string) getenv('LLMSEO_HTTP_HOST');
+if ($host === '') {
+    $host = $urlPrefix !== '' ? (string) parse_url($urlPrefix, PHP_URL_HOST) : 'localhost';
+}
+$_SERVER['HTTP_HOST'] = $host;
+if ($urlPrefix !== '' && !defined('__TYPECHO_URL_PREFIX__')) {
+    define('__TYPECHO_URL_PREFIX__', rtrim($urlPrefix, '/'));
+}
 
 $root = dirname(__DIR__, 3);
-$common = $root . '/common.php';
-if (!file_exists($common)) {
-    $common = $root . '/admin/common.php';
-}
-if (!file_exists($common)) {
-    $common = $root . '/var/common.php';
-}
-
-if (!file_exists($common)) {
-    error_log('[LLMSEOTagMeta Worker] 无法定位 Typecho 引导文件');
+// 用 admin/common.php 引导含登录检查,CLI 下会静默 exit;正确方式是 config.inc.php + Init::alloc()。
+$config = $root . '/config.inc.php';
+if (!file_exists($config)) {
+    error_log('[LLMSEOTagMeta Worker] 无法定位 Typecho config.inc.php');
     exit(1);
 }
+require_once $config;
 
-require_once $common;
+// 初始化组件(注册 autoload、激活插件钩子)
+\Widget\Init::alloc();
 
-// 加载插件类库
+// 加载插件类库(Plugin.php 顶部 require 了 lib/ 下所有服务类)
 require_once __DIR__ . '/Plugin.php';
 
-\Typecho\Widget::widget('Widget_Init');
 $db = \Typecho\Db::get();
 
 $action = $argv[1] ?? '';
@@ -108,8 +121,8 @@ switch ($action) {
                 TaskService::updateTagStatus(
                     $cid,
                     'done',
-                    $result['reason'] ?? null,
-                    $result['quality'] ?? null
+                    $result['quality'] ?? null,
+                    $result['reason'] ?? null
                 );
             } else {
                 $reason = $result['error'] ?? 'Unknown';
