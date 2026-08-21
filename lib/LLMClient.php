@@ -70,6 +70,7 @@ class LLMClient
             'temperature' => $temperature,
             'max_tokens' => $maxTokens,
             'stream' => false,
+            'reasoning_effort' => 'none',
         ];
 
         $headers = [
