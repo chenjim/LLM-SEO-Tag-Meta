@@ -63,6 +63,14 @@ class LLMClient
         $retryCount = isset($options['retry_count']) ? (int)$options['retry_count'] : 0;
         $timeout = isset($options['timeout']) ? (int)$options['timeout'] : (int)$this->config['timeout'];
         $connectTimeout = isset($options['connect_timeout']) ? (int)$options['connect_timeout'] : (int)$this->config['connect_timeout'];
+        $isOpenCode = strpos($endpoint, 'opencode.ai') !== false;
+        $sessionId = isset($options['session_id']) ? (string)$options['session_id'] : '';
+        if ($sessionId === '' && isset($this->config['session_id'])) {
+            $sessionId = (string)$this->config['session_id'];
+        }
+        if ($sessionId === '' && $isOpenCode) {
+            $sessionId = self::generateSessionId();
+        }
 
         $body = [
             'model' => $model,
@@ -77,6 +85,9 @@ class LLMClient
             'Content-Type: application/json',
             'Authorization: Bearer ' . $apiKey,
         ];
+        if ($isOpenCode && $sessionId !== '') {
+            $headers[] = 'x-opencode-session: ' . $sessionId;
+        }
 
         $retries = 0;
         $lastStatus = 0;
@@ -165,5 +176,28 @@ class LLMClient
         }
 
         return ['ok' => false, 'error' => $lastError, 'http_status' => $lastStatus];
+    }
+
+    /**
+     * 生成单次会话稳定 ID（同一次 chat 重试共用，OpenCode Go 要求 x-opencode-session）
+     */
+    public static function generateSessionId(): string
+    {
+        try {
+            $bytes = random_bytes(16);
+            $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+            $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+            $hex = bin2hex($bytes);
+            return sprintf(
+                '%s-%s-%s-%s-%s',
+                substr($hex, 0, 8),
+                substr($hex, 8, 4),
+                substr($hex, 12, 4),
+                substr($hex, 16, 4),
+                substr($hex, 20, 12)
+            );
+        } catch (\Throwable $e) {
+            return uniqid('llmseo-', true);
+        }
     }
 }
