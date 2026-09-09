@@ -362,7 +362,7 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
             if ($tagFilter === 'no' && $hasTags) continue;
 
             if ($searchLower !== '') {
-                $haystack = mb_strtolower(($row['title'] ?? '') . ' ' . ($row['slug'] ?? ''), 'UTF-8');
+                $haystack = mb_strtolower(($row['title'] ?? '') . ' ' . ($row['slug'] ?? '') . ' ' . $cid, 'UTF-8');
                 if (mb_strpos($haystack, $searchLower, 0, 'UTF-8') === false) {
                     continue;
                 }
