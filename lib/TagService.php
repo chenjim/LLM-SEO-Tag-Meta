@@ -58,7 +58,7 @@ class TagService
                 TaskService::updateTagStatus($cid, 'failed', null, '文章不存在');
                 return $result;
             }
-            if ($post['status'] !== 'publish' || $post['type'] !== 'post') {
+            if (!in_array($post['status'], ['publish', 'hidden'], true) || $post['type'] !== 'post') {
                 $result['error'] = '文章状态或类型不符合';
                 TaskService::updateTagStatus($cid, 'skipped', null, '文章状态或类型不符合');
                 return $result;

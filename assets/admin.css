@@ -66,6 +66,8 @@
 .llm-seo-q-medium { background: #D08A18; color: #fff; }
 .llm-seo-q-low { background: #B94A48; color: #fff; }
 
+.llm-seo-status-badge { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 2px; margin-left: 6px; cursor: help; line-height: 1.6; vertical-align: middle; background: #6B7280; color: #fff; }
+
 .llm-seo-actions { display: flex; gap: 4px; flex-wrap: wrap; }
 .llm-seo-actions .btn { font-size: 11px; padding: 2px 8px; }
 

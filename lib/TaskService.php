@@ -43,7 +43,7 @@ class TaskService
         $posts = $db->fetchAll(
             $db->select('cid')->from('table.contents')
                 ->where('type = ?', 'post')
-                ->where('status = ?', 'publish')
+                ->where('status IN ?', ['publish', 'hidden'])
         );
 
         if (empty($posts)) {
@@ -102,7 +102,7 @@ class TaskService
         $totalPosts = $db->fetchRow(
             $db->select('COUNT(*) AS count')->from('table.contents')
                 ->where('type = ?', 'post')
-                ->where('status = ?', 'publish')
+                ->where('status IN ?', ['publish', 'hidden'])
         );
         $totalPosts = (int)($totalPosts['count'] ?? 0);
 
@@ -113,7 +113,7 @@ class TaskService
                 ->join('table.metas as m', 'r.mid = m.mid AND m.type = ' . $adapter->quoteValue('tag'), Db::INNER_JOIN)
                 ->join('table.contents as c', 'r.cid = c.cid')
                 ->where('c.type = ?', 'post')
-                ->where('c.status = ?', 'publish')
+                ->where('c.status IN ?', ['publish', 'hidden'])
         );
         $tagActual = (int)($tagActual['count'] ?? 0);
 
@@ -123,7 +123,7 @@ class TaskService
                 ->join('table.contents as c', 'f.cid = c.cid')
                 ->where('f.name = ?', 'seo_description_llm')
                 ->where('c.type = ?', 'post')
-                ->where('c.status = ?', 'publish')
+                ->where('c.status IN ?', ['publish', 'hidden'])
         );
         $metaActual = (int)($metaActual['count'] ?? 0);
 
@@ -178,7 +178,7 @@ class TaskService
                 ->from('table.contents as c')
                 ->join('table.seo_tag_meta_status as s', 'c.cid = s.cid', Db::LEFT_JOIN)
                 ->where('c.type = ?', 'post')
-                ->where('c.status = ?', 'publish')
+                ->where('c.status IN ?', ['publish', 'hidden'])
                 ->where("s.{$column} IS NULL OR s.{$column} = ?", 'pending')
                 ->order('c.created', Db::SORT_ASC)
                 ->limit($limit)

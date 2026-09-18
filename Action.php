@@ -296,10 +296,10 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
         $pageSize = 30;
 
         $db = Db::get();
-        $select = $db->select('c.cid', 'c.title', 'c.slug', 'c.created', 'c.authorId')
+        $select = $db->select('c.cid', 'c.title', 'c.slug', 'c.created', 'c.authorId', 'c.status')
             ->from('table.contents as c')
             ->where('c.type = ?', 'post')
-            ->where('c.status = ?', 'publish')
+            ->where('c.status IN ?', ['publish', 'hidden'])
             ->order('c.created', 'DESC');
 
         $rows = $db->fetchAll($select);
@@ -376,6 +376,7 @@ class Action extends \Typecho\Widget implements \Widget\ActionInterface
                 'cid' => $cid,
                 'title' => $row['title'],
                 'slug' => $row['slug'] ?? '',
+                'status' => $row['status'] ?? 'publish',
                 'date' => date('Y-m-d H:i', (int) $row['created']),
                 'tags' => $tags,
                 'has_tags' => $hasTags,

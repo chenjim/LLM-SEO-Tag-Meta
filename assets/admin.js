@@ -123,8 +123,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 : '<div class="llm-seo-row-meta llm-seo-row-empty"><span class="llm-seo-row-label">Meta:</span> -</div>';
 
             var titleHtml = '<div class="llm-seo-row-title">'
-                + '<strong>' + escapeHtml(p.title || '') + '</strong>'
-                + ' <span class="llm-seo-row-links">'
+                + '<strong>' + escapeHtml(p.title || '') + '</strong>';
+            if (p.status === 'hidden') {
+                titleHtml += ' <span class="llm-seo-status-badge" title="' + escapeHtml('隐藏文章') + '">' + escapeHtml('隐藏') + '</span>';
+            }
+            titleHtml += ' <span class="llm-seo-row-links">'
                 + '<a href="' + escapeHtml(editUrl) + '">编辑</a>';
             if (previewUrl) {
                 titleHtml += ' | <a href="' + escapeHtml(previewUrl) + '" target="_blank">预览</a>';

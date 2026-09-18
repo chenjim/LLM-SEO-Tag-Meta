@@ -39,7 +39,7 @@ class MetaDescService
             if (empty($post)) {
                 return ['ok' => false, 'description' => null, 'error' => '文章不存在'];
             }
-            if ($post['status'] !== 'publish' || $post['type'] !== 'post') {
+            if (!in_array($post['status'], ['publish', 'hidden'], true) || $post['type'] !== 'post') {
                 return ['ok' => false, 'description' => null, 'error' => '文章状态或类型不符合'];
             }
 

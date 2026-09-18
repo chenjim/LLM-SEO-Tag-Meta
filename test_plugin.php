@@ -401,7 +401,7 @@ function invokeGetMetaPosts(array $params): array
     return $widgetResponse->captured ?? [];
 }
 
-function insertActionTestPost($db, $cid, $title, $slug, $created): void
+function insertActionTestPost($db, $cid, $title, $slug, $created, $status = 'publish'): void
 {
     $db->query($db->delete('table.contents')->where('cid = ?', $cid));
     $db->query($db->insert('table.contents')->rows([
@@ -410,14 +410,14 @@ function insertActionTestPost($db, $cid, $title, $slug, $created): void
         'slug' => $slug,
         'created' => $created,
         'type' => 'post',
-        'status' => 'publish',
+        'status' => $status,
         'authorId' => 1,
     ]));
 }
 
 function cleanupActionTestPosts($db): void
 {
-    $db->query($db->delete('table.contents')->where('cid IN ?', [999991, 999992, 999993]));
+    $db->query($db->delete('table.contents')->where('cid IN ?', [999991, 999992, 999993, 999994]));
 }
 
 test('handleGetMetaPosts filters by title', function () use ($db) {
@@ -472,6 +472,26 @@ test('handleGetMetaPosts search is case-insensitive', function () {
     assertTrue(!empty($result['ok']), 'response should be ok');
     $cids = array_column($result['posts'] ?? [], 'cid');
     assertTrue(in_array(999991, $cids), 'should match case-insensitively');
+});
+
+test('handleGetMetaPosts includes hidden posts with status field', function () use ($db) {
+    insertActionTestPost($db, 999994, 'LLMSEO Hidden Article', 'llmseo-hidden', 9999999993, 'hidden');
+
+    $result = invokeGetMetaPosts(['q' => 'LLMSEO Hidden', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
+    assertTrue(!empty($result['ok']), 'response should be ok');
+    $postsByCid = [];
+    foreach ($result['posts'] ?? [] as $post) {
+        $postsByCid[(int) $post['cid']] = $post;
+    }
+    assertTrue(isset($postsByCid[999994]), 'should include hidden post');
+    assertTrue(($postsByCid[999994]['status'] ?? '') === 'hidden', 'status should be hidden');
+
+    $published = invokeGetMetaPosts(['q' => 'Kotlin', 'page' => 1, 'tag' => 'all', 'meta' => 'all', 'quality' => 'all']);
+    $publishedByCid = [];
+    foreach ($published['posts'] ?? [] as $post) {
+        $publishedByCid[(int) $post['cid']] = $post;
+    }
+    assertTrue(($publishedByCid[999991]['status'] ?? '') === 'publish', 'published post keeps status publish');
 });
 
 // Cleanup after Action tests
