@@ -304,7 +304,13 @@ class Plugin implements PluginInterface
     public static function injectHeaderDescription(array $allows, $widget): array
     {
         if ($widget->is('single') && !empty($widget->fields->seo_description_llm)) {
-            $allows['description'] = htmlspecialchars($widget->fields->seo_description_llm, ENT_QUOTES, 'UTF-8');
+            $raw = trim($widget->fields->seo_description_llm);
+            $allows['description'] = htmlspecialchars($raw, ENT_QUOTES, 'UTF-8');
+            // og:description / twitter:description 由核心直接读 archiveDescription，
+            // 不经过 $allows，这里同步一次，避免分享卡片还是旧摘要
+            if (method_exists($widget, 'setArchiveDescription')) {
+                $widget->setArchiveDescription($raw);
+            }
         }
         return $allows;
     }
