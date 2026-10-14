@@ -63,12 +63,13 @@ class LLMClient
         $retryCount = isset($options['retry_count']) ? (int)$options['retry_count'] : 0;
         $timeout = isset($options['timeout']) ? (int)$options['timeout'] : (int)$this->config['timeout'];
         $connectTimeout = isset($options['connect_timeout']) ? (int)$options['connect_timeout'] : (int)$this->config['connect_timeout'];
-        $isOpenCode = strpos($endpoint, 'opencode.ai') !== false;
+        // OpenCode Go 网关要求每个请求带 x-opencode-session（缺失报 400 MissingSessionID）；
+        // 无条件携带：经 new-api（tok.h89.cn，渠道全透传）中转时同样需要，其他 provider 忽略该头。
         $sessionId = isset($options['session_id']) ? (string)$options['session_id'] : '';
         if ($sessionId === '' && isset($this->config['session_id'])) {
             $sessionId = (string)$this->config['session_id'];
         }
-        if ($sessionId === '' && $isOpenCode) {
+        if ($sessionId === '') {
             $sessionId = self::generateSessionId();
         }
 
@@ -84,10 +85,8 @@ class LLMClient
         $headers = [
             'Content-Type: application/json',
             'Authorization: Bearer ' . $apiKey,
+            'x-opencode-session: ' . $sessionId,
         ];
-        if ($isOpenCode && $sessionId !== '') {
-            $headers[] = 'x-opencode-session: ' . $sessionId;
-        }
 
         $retries = 0;
         $lastStatus = 0;
