@@ -171,6 +171,16 @@ class Plugin implements PluginInterface
         );
         $form->addInput($tagRange->addRule('required', _t('不能为空')));
 
+        $tagAliases = new Form\Element\Textarea(
+            'tag_aliases',
+            null,
+            $cfg['tag_aliases'],
+            _t('标签别名映射'),
+            _t('一行一条，格式：别名=正式名（如 安卓=android）。LLM 生成的新标签会先按此表归一化，'
+                . '避免「安卓」「android」这类同义标签被重复创建。')
+        );
+        $form->addInput($tagAliases);
+
         foreach (['connect_timeout', 'meta_retry_count', 'tag_retry_count', 'meta_max_tokens',
             'meta_temperature', 'meta_max_chars', 'meta_async', 'tag_batch_size',
             'tag_max_tokens', 'tag_temperature', 'tag_content_chars',
@@ -537,6 +547,7 @@ class Plugin implements PluginInterface
             'meta_max_chars' => '180',
             'meta_async' => '1',
             'tag_range' => '4-7',
+            'tag_aliases' => "安卓=android",
             'tag_batch_size' => '2',
             'tag_max_tokens' => '16384',
             'tag_temperature' => '0',

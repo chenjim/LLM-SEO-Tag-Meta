@@ -197,7 +197,8 @@ class TagService
 
     public function ensureTag(string $name): int
     {
-        $name = trim($name);
+        // 先按别名表归一化（如 安卓 -> android），避免同义标签重复创建
+        $name = $this->normalizeTagName($name);
         if ($name === '') {
             throw new \InvalidArgumentException('标签名不能为空');
         }
@@ -361,6 +362,50 @@ class TagService
             [$title, $content, $existingTags, $tagRange],
             $prompt
         );
+    }
+
+    /**
+     * 别名映射表：配置项 tag_aliases，一行一条「别名=正式名」
+     *
+     * @return array<string,string> 小写别名 => 正式名
+     */
+    private function tagAliases(): array
+    {
+        $raw = isset($this->options->tag_aliases) ? (string)$this->options->tag_aliases : '';
+        if ($raw === '') {
+            return [];
+        }
+
+        $map = [];
+        foreach (preg_split('/[\r\n;；,，]+/u', $raw) as $line) {
+            $line = trim($line);
+            if ($line === '' || strpos($line, '=') === false) {
+                continue;
+            }
+            [$alias, $canonical] = array_map('trim', explode('=', $line, 2));
+            if ($alias === '' || $canonical === '') {
+                continue;
+            }
+            $map[mb_strtolower($alias, 'UTF-8')] = $canonical;
+        }
+
+        return $map;
+    }
+
+    /**
+     * 按别名表把同义标签归一化到正式名
+     */
+    private function normalizeTagName(string $name): string
+    {
+        $name = trim($name);
+        if ($name === '') {
+            return '';
+        }
+
+        $aliases = $this->tagAliases();
+        $key = mb_strtolower($name, 'UTF-8');
+
+        return $aliases[$key] ?? $name;
     }
 
     private function generateSlug(string $name): string
