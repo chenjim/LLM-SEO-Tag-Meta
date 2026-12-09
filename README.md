@@ -8,7 +8,7 @@
 
 试过手动整理，坚持了两天就放弃了。几百篇文章，一篇篇翻、写标签、写描述，这活不是人干的。
 
-所以有了这个插件。当前版本支持：面板按文章质量、有无标签、有无Meta筛选文章，自动同步文章状态、批量TAG/Meta增强 SEO/GEO。
+所以有了这个插件。当前版本支持：面板按文章质量、有无标签、有无Meta筛选文章，自动同步文章状态、批量TAG/Meta增强 SEO/GEO，以及基于标签与 LLM 的文章相关推荐。
 
 市面上 Typecho 的 SEO 插件不少，但基本只做静态优化——改改 title、加加 keywords、生成个 sitemap。**没有用 LLM 做内容理解的**。而标签和描述恰恰是最需要语义理解的事：读懂文章才能写出好描述，理解内容才能推荐准标签。这事 LLM 最擅长，所以把两件事合并到一个插件里。
 
@@ -17,6 +17,8 @@
 **自动生成 SEO 描述。** 每发布一篇文章，插件自动调 LLM 生成一段 SEO 描述（下限 100 字，引导 100-180 字），直接写进文章的自定义字段。前台自动输出到 `<meta name="description">`，搜索结果展示的时候就有内容了。也支持手动触发——编辑页有个「AI 生成描述」按钮，点一下就行。
 
 **标签补充 + 质量评估。** 插件扫描你所有已发布的文章，对每篇读标题和正文，看你现有的标签库，推荐 4-7 个标签（优先复用已有标签，必要时创建新标签），给当前标签质量打分：high / medium / low，顺手把关系写进 `typecho_relationships`。后台有个批量面板，进度条、实时日志、暂停继续、失败重试都有。几百篇文章跑一轮也就几分钟。
+
+**相关文章推荐。** 用标签共现召回候选文章，再让 LLM 从候选池里挑出最相关的几篇，结果落库后由主题在文末渲染。新文章发布或旧文修改时自动重算当前文章，并顺带刷新共享标签最多的旧文，让新文章也能出现在旧文的相关列表里。默认排除「AI日报」分类。首轮可用 `related_backfill.php` 一次性补全，支持断点续跑。
 
 ## 怎么用
 
@@ -71,11 +73,14 @@ LLMSEOTagMeta/
 ├── Action.php              # Action 路由：统一处理 ?do=xxx 请求（10 个端点）
 ├── panel.php               # 后台单页面板：info bar + 统计 + 筛选 + 文章列表 + 批量操作 + 分页
 ├── worker.php              # 异步子进程入口（CLI，可选）
+├── RelatedService.php      # 自动加载桥接（实现见 lib/RelatedService.php）
+├── related_backfill.php    # 相关文章首轮补全 CLI（断点续跑）
 ├── lib/
 │   ├── LLMClient.php       # OpenAI 兼容 Chat API 封装（cURL + 重试）
 │   ├── ContentCleaner.php  # HTML/Markdown 清洗 + 多字节截断
 │   ├── MetaDescService.php # Meta 描述生成、字段读写、前台输出
 │   ├── TagService.php      # 标签推荐、标签创建、关系写入、质量评估
+│   ├── RelatedService.php  # 相关文章：标签召回 + LLM 排序 + 落库 + 渲染
 │   ├── TaskService.php     # 批量任务状态、统计、断点续跑
 │   └── JsonHelper.php      # LLM JSON 解析辅助
 └── assets/
@@ -85,13 +90,13 @@ LLMSEOTagMeta/
 
 `Plugin.php` 只做注册和分发，不承载复杂业务。`MetaDescService` 和 `TagService` 分别处理两个业务域，`LLMClient`/`ContentCleaner` 被两者共享。
 
-**数据库。** Meta 描述存储在 `typecho_fields`，字段名 `seo_description_llm`；标签使用 Typecho 原生 `typecho_metas` + `typecho_relationships`；任务状态存在自定义表 `typecho_seo_tag_meta_status`，`tag_status` 和 `meta_status` 两列分别跟踪，枚举值 `pending/processing/done/skipped/failed`。所有 SQL 兼容 SQLite / MySQL。
+**数据库。** Meta 描述存储在 `typecho_fields`，字段名 `seo_description_llm`；标签使用 Typecho 原生 `typecho_metas` + `typecho_relationships`；任务状态存在自定义表 `typecho_seo_tag_meta_status`，`tag_status` 和 `meta_status` 两列分别跟踪，枚举值 `pending/processing/done/skipped/failed`；相关文章缓存在 `typecho_related_posts`（`related` 为 cid 的 JSON 数组）。所有 SQL 兼容 SQLite / MySQL。
 
 **Hook 与 Action。**
 
 | Hook | 触发 | 用途 |
 |---|---|---|
-| `finishPublish` | 文章发布 | 自动生成 Meta 描述（auto 模式） |
+| `finishPublish` | 文章发布/重新发布 | 自动生成 Meta 描述（auto 模式）+ 重算相关文章 |
 | `write-post.php:bottom` | 编辑页 | 注入"AI 生成描述"按钮 |
 | `admin/header.php` (filter) | 后台所有页 | 注入 CSS/JS |
 | `headerOptions` (filter) | 前台页面 | 输出 `<meta name="description">` |

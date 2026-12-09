@@ -136,6 +136,19 @@ switch ($action) {
         }
         break;
 
+    case 'refresh_related':
+        try {
+            $service = new RelatedService($options);
+            $result = $service->refresh($cid, true);
+            if (empty($result['ok'])) {
+                error_log("[LLMSEOTagMeta Worker] cid={$cid} refresh_related failed: " . ($result['error'] ?? 'Unknown'));
+            }
+        } catch (\Throwable $e) {
+            $message = mb_substr($e->getMessage(), 0, 200);
+            error_log('[LLMSEOTagMeta Worker] cid=' . $cid . ' refresh_related ' . get_class($e) . ': ' . $message);
+        }
+        break;
+
     default:
         error_log("[LLMSEOTagMeta Worker] 未知 action: {$action}");
         exit(1);

@@ -8,6 +8,8 @@ data/usr/plugins/LLMSEOTagMeta/
 ├── Action.php              # Action 路由：10个端点（stats/get_posts/generate/batch/validate/sync）
 ├── panel.php               # 后台面板：单页布局 复选框|内容堆叠(标题/标签/Meta)|操作 + 分页
 ├── worker.php              # 异步子进程入口（CLI）
+├── RelatedService.php      # 自动加载桥接（真实实现见 lib/RelatedService.php）
+├── related_backfill.php    # 相关文章首轮补全 CLI（断点续跑）
 ├── test_plugin.php         # 集成测试脚本（36个用例）
 ├── docs/
 │   └── DESIGN.md           # 设计文档
@@ -17,7 +19,8 @@ data/usr/plugins/LLMSEOTagMeta/
 │   ├── JsonHelper.php      # LLM响应JSON提取(多轮容错)
 │   ├── TaskService.php     # 批量任务状态/统计(tag_actual查metas表)/断点续跑
 │   ├── MetaDescService.php # Meta描述生成(字数校验+重试)+保存/读取
-│   └── TagService.php      # 标签提取(原文关键词)+detachAllTags替换+BLOCKLIST过滤+文章质量评估
+│   ├── TagService.php      # 标签提取(原文关键词)+detachAllTags替换+BLOCKLIST过滤+文章质量评估
+│   └── RelatedService.php  # 相关文章：标签召回+LLM排序+落库+渲染
 └── assets/
     ├── admin.js            # 面板AJAX/分页/批量队列/质量badge
     └── admin.css           # 单页布局+质量badge+分页样式
@@ -66,6 +69,13 @@ data/usr/plugins/LLMSEOTagMeta/
 - `Plugin::activate()` 中 `cleanPanelTableDb()` 清除本插件所有重复注册，再调用 `addPanel` 注册一份
 - `admin/menu.php->navBar` 钩子注入顶部导航入口 `renderNavBar()`
 
+### 相关文章
+- 候选：标签共现召回（排除 `related_exclude_categories` 分类，默认 `ai-daily`），LLM 从候选池挑最多 `related_count` 篇并排序
+- 结果存 `typecho_related_posts`（`related` 为 cid 的 JSON 数组）；LLM 失败按标签分兜底，候选不足用同分类文章补齐
+- 发布/修改走 `finishPublish` → `triggerRelatedRefresh()`：默认异步 worker，重算当前文章并刷新共享标签 top `related_neighbors` 篇旧文
+- 首轮补全：`related_backfill.php`，默认跳过已有非空缓存，支持 `--force/--limit=N/--dry-run`
+- 主题 `post.php` 在版权块后调用 `RelatedService::render()`；插件未启用时模板自动跳过
+
 ### 缓存策略
 - CSS/JS 版本号用 `filemtime()` 自动生成，文件改动即刷新
 - panel.php 额外追加 `&_=time()` 避免 Chrome 顽固缓存
@@ -73,6 +83,7 @@ data/usr/plugins/LLMSEOTagMeta/
 ## 数据库
 
 - 插件状态表：`typecho_seo_tag_meta_status`（激活时创建）
+- 相关文章缓存表：`typecho_related_posts`（`cid` 主键 + `related` JSON + `updated_at`，激活或首次调用时自愈建表）
 - 标签存在性判断：不依赖状态表，直接查 `typecho_relationships JOIN typecho_metas WHERE type='tag'`
 - 配置存储：`typecho_options` 表，key=`plugin:LLMSEOTagMeta`，value=JSON
 - 所有 SQL 必须兼容 SQLite/MySQL（避免 MySQL 专有语法、别用 Typecho 查询构建器套子查询）
@@ -90,6 +101,11 @@ data/usr/plugins/LLMSEOTagMeta/
 docker compose exec -T typecho php /app/usr/plugins/LLMSEOTagMeta/test_plugin.php
 # 可选：测试真实 API
 LLM_API_KEY=sk-xxx docker compose exec -T typecho php /app/usr/plugins/LLMSEOTagMeta/test_plugin.php
+
+# 相关文章首轮补全 / 重算（默认跳过已有非空缓存）
+docker compose exec -T typecho php /app/usr/plugins/LLMSEOTagMeta/related_backfill.php --url=http://h89.cn
+# 试跑 2 篇
+docker compose exec -T typecho php /app/usr/plugins/LLMSEOTagMeta/related_backfill.php --limit=2 --url=http://h89.cn
 ```
 
 ## 修改注意事项

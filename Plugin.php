@@ -27,6 +27,7 @@ require_once __DIR__ . '/lib/JsonHelper.php';
 require_once __DIR__ . '/lib/TaskService.php';
 require_once __DIR__ . '/lib/MetaDescService.php';
 require_once __DIR__ . '/lib/TagService.php';
+require_once __DIR__ . '/lib/RelatedService.php';
 
 class Plugin implements PluginInterface
 {
@@ -78,6 +79,7 @@ class Plugin implements PluginInterface
         ];
 
         self::createStatusTable();
+        self::createRelatedTable();
 
         self::initDefaultConfig();
 
@@ -181,10 +183,57 @@ class Plugin implements PluginInterface
         );
         $form->addInput($tagAliases);
 
+        self::addSection($form, _t('相关文章设置'));
+
+        $relatedEnabled = new Form\Element\Radio(
+            'related_enabled',
+            ['1' => _t('开启'), '0' => _t('关闭')],
+            $cfg['related_enabled'],
+            _t('前台展示相关文章'),
+            _t('基于文章标签召回候选，再由 LLM 排序；关闭后前台不输出该栏目')
+        );
+        $form->addInput($relatedEnabled);
+
+        $relatedCount = new Form\Element\Text(
+            'related_count',
+            null,
+            $cfg['related_count'],
+            _t('展示条数'),
+            _t('默认 3')
+        );
+        $form->addInput($relatedCount->addRule('isInteger', _t('必须是整数')));
+
+        $relatedCandidates = new Form\Element\Text(
+            'related_candidates',
+            null,
+            $cfg['related_candidates'],
+            _t('候选数量'),
+            _t('按标签共现召回的候选池大小，默认 20')
+        );
+        $form->addInput($relatedCandidates->addRule('isInteger', _t('必须是整数')));
+
+        $relatedExclude = new Form\Element\Text(
+            'related_exclude_categories',
+            null,
+            $cfg['related_exclude_categories'],
+            _t('排除分类'),
+            _t('分类 slug，逗号分隔。这些分类的文章不参与推荐，也不展示相关栏目，默认 ai-daily')
+        );
+        $form->addInput($relatedExclude);
+
+        $relatedNeighbors = new Form\Element\Text(
+            'related_neighbors',
+            null,
+            $cfg['related_neighbors'],
+            _t('发布时联动刷新数量'),
+            _t('新文章发布后，额外重算共享标签最多的旧文数量，默认 5；设 0 关闭')
+        );
+        $form->addInput($relatedNeighbors->addRule('isInteger', _t('必须是整数')));
+
         foreach (['connect_timeout', 'meta_retry_count', 'tag_retry_count', 'meta_max_tokens',
             'meta_temperature', 'meta_max_chars', 'meta_async', 'tag_batch_size',
             'tag_max_tokens', 'tag_temperature', 'tag_content_chars',
-            'meta_batch_concurrency', 'batch_interval_ms', 'meta_content_chars'] as $key) {
+            'meta_batch_concurrency', 'batch_interval_ms', 'meta_content_chars', 'related_async', 'related_timeout'] as $key) {
             $form->addInput(new Form\Element\Hidden($key, null, $cfg[$key]));
         }
 
@@ -229,6 +278,10 @@ class Plugin implements PluginInterface
     public static function onFinishPublish(array $contents, $post): void
     {
         $options = Helper::options()->plugin('LLMSEOTagMeta');
+
+        // 相关文章重算独立于 Meta 触发模式
+        self::triggerRelatedRefresh((int)($post->cid ?? 0));
+
         if (empty($options) || $options->meta_mode !== 'auto') {
             return;
         }
@@ -277,6 +330,56 @@ class Plugin implements PluginInterface
             }
         } catch (\Throwable $e) {
             error_log('[LLMSEOTagMeta] onFinishPublish error: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 发布/修改文章后重算相关推荐
+     *
+     * 默认起独立 PHP 子进程，避免 LLM 调用阻塞发布；子进程会同时刷新
+     * 共享标签最多的旧文，让新文章进入它们的相关列表。
+     */
+    public static function triggerRelatedRefresh(int $cid): void
+    {
+        if ($cid <= 0) {
+            return;
+        }
+
+        try {
+            $options = self::pluginOptions();
+            if ((string)($options->related_enabled ?? '1') !== '1') {
+                return;
+            }
+
+            if ((string)($options->related_async ?? '1') === '1') {
+                $worker = __DIR__ . '/worker.php';
+                if (is_readable($worker)) {
+                    $php = defined('PHP_BINARY') ? PHP_BINARY : 'php';
+                    // CLI 下需显式传站点 URL，否则 Cookie/URL 初始化会抛 500
+                    $siteUrl = '';
+                    try {
+                        $siteUrl = (string)Helper::options()->siteUrl;
+                    } catch (\Throwable $e) {
+                        $siteUrl = '';
+                    }
+                    $command = sprintf(
+                        '%s %s refresh_related %d',
+                        escapeshellarg($php),
+                        escapeshellarg($worker),
+                        $cid
+                    );
+                    if ($siteUrl !== '') {
+                        $command .= ' --url=' . escapeshellarg($siteUrl);
+                    }
+                    exec($command . ' > /dev/null 2>&1 &');
+                    return;
+                }
+            }
+
+            $service = new RelatedService($options);
+            $service->refresh($cid, true);
+        } catch (\Throwable $e) {
+            error_log('[LLMSEOTagMeta] triggerRelatedRefresh error: ' . $e->getMessage());
         }
     }
 
@@ -426,9 +529,16 @@ class Plugin implements PluginInterface
     }
 
     /**
-     * 从 DB panelTable 中清理本插件的所有残留面板条目
+     * 创建相关文章缓存表
      */
-    private static function cleanPanelTableDb(): void
+    private static function createRelatedTable(): void
+    {
+        RelatedService::ensureTable();
+    }
+
+    /**
+     * 从 DB panelTable 中清理本插件的所有残留面板条目
+     */    private static function cleanPanelTableDb(): void
     {
         try {
             $db = Db::get();
@@ -555,6 +665,13 @@ class Plugin implements PluginInterface
             'meta_batch_concurrency' => '3',
             'batch_interval_ms' => '800',
             'meta_content_chars' => '5000',
+            'related_enabled' => '1',
+            'related_count' => '4',
+            'related_candidates' => '20',
+            'related_exclude_categories' => 'ai-daily',
+            'related_neighbors' => '5',
+            'related_async' => '1',
+            'related_timeout' => '60',
         ];
     }
 
