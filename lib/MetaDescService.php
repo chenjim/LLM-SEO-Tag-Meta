@@ -108,7 +108,7 @@ class MetaDescService
                 }
 
                 $lastError = $violation;
-                if ($overlongCandidate === null && mb_strpos($violation, '过长') === 0) {
+                if ($overlongCandidate === null && mb_strpos($violation, '过长') !== false) {
                     $overlongCandidate = $description;
                 }
                 if ($attempt < $maxAttempts - 1) {
