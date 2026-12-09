@@ -60,12 +60,17 @@ class MetaDescService
             $client = new LLMClient($this->options);
 
             $description = null;
+            $lastDescription = null;
             $lastError = null;
+            $metaMaxChars = max($metaMinChars, (int)($this->options->meta_max_chars ?? 260));
+            $title = (string)($post['title'] ?? '');
 
             for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
                 $messages = [
-                    ['role' => 'system', 'content' => '直接输出描述文字，不做任何推理、分析、解释。'],
-                    ['role' => 'user', 'content' => $prompt],
+                    ['role' => 'system', 'content' => '直接输出描述文字，不做任何推理、分析、解释。第一句必须自然包含文章的核心关键词。'],
+                    ['role' => 'user', 'content' => $attempt === 0
+                        ? $prompt
+                        : $prompt . "\n\n【重写要求】上一次输出不符合以下要求：{$lastError}。请严格按上述结构重写，不要解释。"],
                 ];
                 $response = $client->chat(
                     $messages,
@@ -95,14 +100,34 @@ class MetaDescService
                     continue;
                 }
 
-                $len = mb_strlen($description, 'UTF-8');
-                if ($len < $metaMinChars) {
-                    $lastError = "生成结果过短（{$len}字，要求至少 {$metaMinChars}字）";
-                    error_log("[LLMSEOTagMeta] Attempt {$attempt}/{$maxAttempts}: too short {$len} chars, retrying...");
-                    continue;
+                $lastDescription = $description;
+                $violation = $this->validateDescription($description, $metaMinChars, $metaMaxChars, $title, $tags);
+                if ($violation === null) {
+                    return ['ok' => true, 'description' => $description, 'error' => null];
                 }
 
-                return ['ok' => true, 'description' => $description, 'error' => null];
+                $lastError = $violation;
+                if ($attempt < $maxAttempts - 1) {
+                    error_log("[LLMSEOTagMeta] Attempt {$attempt}/{$maxAttempts}: {$violation}, retrying...");
+                }
+            }
+
+            // 最后一次仍不合格时做有限修复：去掉开头套话、按句子边界压到上限内。
+            // 关键词未命中属于软约束，修复阶段不再因此判失败。
+            if ($lastDescription !== null) {
+                $salvaged = $this->salvageDescription($lastDescription, $metaMaxChars);
+                $violation = $this->validateDescription(
+                    $salvaged,
+                    $metaMinChars,
+                    $metaMaxChars,
+                    $title,
+                    $tags,
+                    false
+                );
+                if ($violation === null) {
+                    return ['ok' => true, 'description' => $salvaged, 'error' => null];
+                }
+                $lastError = $violation;
             }
 
             return ['ok' => false, 'description' => null, 'error' => $lastError ?? 'LLM 返回不符合要求'];
@@ -207,21 +232,149 @@ class MetaDescService
     {
         $prompt = $this->options->meta_prompt ?? '';
         if ($prompt === '') {
-            $prompt = "基于标题、正文和标签，撰写100-180字的SEO描述，概括文章核心内容。\n"
+            $prompt = "基于标题、正文和标签，撰写一段 200-260 字的 SEO 描述，用于搜索结果摘要和列表页展示。\n"
                 . "\n"
-                . "要求：\n"
-                . "1. 直接输出描述文字，不要任何前缀、解释或 Markdown\n"
-                . "2. 不要复述标题，用自己的语言总结核心内容\n"
-                . "3. 描述应包含文章的关键词，适合搜索引擎展示\n"
-                . "\n"
-                . "【输出格式：纯文本，禁止输出任何非描述性内容】\n"
-                . "示例输出：本文深入分析了...\n"
+                . "结构要求：\n"
+                . "1. 第一句控制在 60-80 字，必须以句号、问号或感叹号结束。\n"
+                . "2. 第一句必须自然包含文章的核心对象或关键词（从标题、标签中选取），并说清“解决什么问题、得到什么结果”。\n"
+                . "3. 第一句禁止以“本文”“本期”“这篇文章”“文章”开头。\n"
+                . "4. 第一句之后展开背景、方法、关键数据或结论，补充具体细节。\n"
+                . "5. 全文禁止使用“本文介绍”“本文围绕”“本文详细拆解”“本文汇总”“本文将”“本文聚焦”等套话。\n"
+                . "6. 不要复述标题，不要罗列关键词，关键词要自然嵌入句子。\n"
+                . "7. 直接输出描述文字，不要任何前缀、解释、Markdown 或引号。\n"
                 . "\n"
                 . "标题：{title}\n"
                 . "标签：{tags}\n"
                 . "正文：{content}";
         }
         return str_replace(['{title}', '{content}', '{tags}'], [$title, $content, $tags], $prompt);
+    }
+
+    /**
+     * 校验描述是否满足结构要求
+     *
+     * @return string|null 不合格原因，合格返回 null
+     */
+    private function validateDescription(
+        string $description,
+        int $minChars,
+        int $maxChars,
+        string $title,
+        string $tags,
+        bool $strictKeywords = true
+    ): ?string {
+        $len = mb_strlen($description, 'UTF-8');
+        if ($len < $minChars) {
+            return "生成结果过短（{$len}字，要求至少 {$minChars}字）";
+        }
+        if ($len > $maxChars) {
+            return "生成结果过长（{$len}字，要求不超过 {$maxChars}字）";
+        }
+
+        $first80 = mb_substr($description, 0, 80, 'UTF-8');
+        if (preg_match('/^(本文|本期|这篇文章|文章)/u', $first80)) {
+            return '第一句以“本文/本期/文章”开头';
+        }
+        if (preg_match('/本文介绍|本文围绕|本文详细拆解|本文汇总|本文将|本文聚焦/u', $description)) {
+            return '使用了“本文介绍/围绕/汇总”等套话';
+        }
+        if (!preg_match('/[。！？][”"』」]?$/u', $description)) {
+            return '结尾不是完整句子';
+        }
+        if ($strictKeywords && !$this->firstCharsContainKeyword($first80, $title, $tags)) {
+            return '前 80 字未出现标题或标签中的关键词';
+        }
+
+        return null;
+    }
+
+    /**
+     * 前 80 字是否命中标题或标签中的关键词
+     */
+    private function firstCharsContainKeyword(string $firstChars, string $title, string $tags): bool
+    {
+        $keywords = $this->extractKeywords($title, $tags);
+        if (empty($keywords)) {
+            return true;
+        }
+        foreach ($keywords as $keyword) {
+            if (mb_stripos($firstChars, $keyword, 0, 'UTF-8') !== false) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 从标题与标签中提取可用于校验的关键词
+     */
+    private function extractKeywords(string $title, string $tags): array
+    {
+        $keywords = [];
+
+        foreach (preg_split('/[,，]+/u', $tags) ?: [] as $tag) {
+            $tag = trim($tag);
+            $len = mb_strlen($tag, 'UTF-8');
+            if ($len >= 2 && $len <= 30) {
+                $keywords[] = $tag;
+            }
+        }
+
+        foreach (preg_split('/[、，,：:；;\/|（）()\s+]+/u', $title) ?: [] as $part) {
+            $part = trim($part);
+            $len = mb_strlen($part, 'UTF-8');
+            if ($len >= 2 && $len <= 30) {
+                $keywords[] = $part;
+            }
+        }
+
+        return array_values(array_unique($keywords));
+    }
+
+    /**
+     * 有限修复：去掉开头套话，并按句子边界压到上限内
+     */
+    private function salvageDescription(string $description, int $maxChars): string
+    {
+        $description = preg_replace(
+            '/^(本文|本期|这篇文章|文章)(详细|系统|主要)?(介绍|围绕|聚焦|汇总|盘点|分析|解析|探讨|分享|梳理)(了|的是)?[，,：:]?\s*/u',
+            '',
+            $description
+        ) ?? $description;
+        $description = trim($description);
+
+        if (mb_strlen($description, 'UTF-8') > $maxChars) {
+            $cut = mb_substr($description, 0, $maxChars, 'UTF-8');
+            $boundary = 0;
+            foreach (['。', '！', '？', '；'] as $mark) {
+                $pos = mb_strrpos($cut, $mark, 0, 'UTF-8');
+                if ($pos !== false) {
+                    $boundary = max($boundary, $pos + 1);
+                }
+            }
+            if ($boundary >= (int)($maxChars * 0.6)) {
+                $cut = mb_substr($cut, 0, $boundary, 'UTF-8');
+            }
+            $description = rtrim($cut);
+        }
+
+        // 修复后仍不是完整句：退到最后一个句末标点，找不到就补句号
+        if (!preg_match('/[。！？][”"』」]?$/u', $description)) {
+            $boundary = 0;
+            foreach (['。', '！', '？'] as $mark) {
+                $pos = mb_strrpos($description, $mark, 0, 'UTF-8');
+                if ($pos !== false) {
+                    $boundary = max($boundary, $pos + 1);
+                }
+            }
+            if ($boundary > 0) {
+                $description = mb_substr($description, 0, $boundary, 'UTF-8');
+            } else {
+                $description = rtrim($description, '，,；;：: ') . '。';
+            }
+        }
+
+        return $description;
     }
 
     private function postProcess(string $text): string

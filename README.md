@@ -14,7 +14,7 @@
 
 ## 它能干什么
 
-**自动生成 SEO 描述。** 每发布一篇文章，插件自动调 LLM 生成一段 SEO 描述（下限 100 字，引导 100-180 字），直接写进文章的自定义字段。前台自动输出到 `<meta name="description">`，搜索结果展示的时候就有内容了。也支持手动触发——编辑页有个「AI 生成描述」按钮，点一下就行。
+**自动生成 SEO 描述。** 每发布一篇文章，插件自动调 LLM 生成一段 SEO 描述（200-260 字，第一句 60-80 字并自然包含核心关键词，禁止“本文”开头），直接写进文章的自定义字段。前台自动输出到 `<meta name="description">`，搜索结果展示的时候就有内容了。也支持手动触发——编辑页有个「AI 生成描述」按钮，点一下就行。
 
 **标签补充 + 质量评估。** 插件扫描你所有已发布的文章，对每篇读标题和正文，看你现有的标签库，推荐 4-7 个标签（优先复用已有标签，必要时创建新标签），给当前标签质量打分：high / medium / low，顺手把关系写进 `typecho_relationships`。后台有个批量面板，进度条、实时日志、暂停继续、失败重试都有。几百篇文章跑一轮也就几分钟。
 
@@ -123,7 +123,7 @@ Action 统一端点 `/action/llm-seo-tag-meta`：
 
 *LLMClient* 是统一的 OpenAI 兼容 Chat API 封装，核心方法 `chat(array $messages, array $options): array`。响应兼容 `choices[0].message.content`、`choices[0].text`、`data.content`，并将 `reasoning_content` 作为 content 为空的回退。连接超时默认 5 秒，请求总超时默认 120 秒；HTTP 429 / 500 / 502 / 503 / 504 可重试，400 / 401 / 403 不重试，重试间隔 1 秒。应用层重试由各 Service 控制。
 
-*MetaDescService* 生成流程：校验 → 清洗正文 → 截取 → 渲染 Prompt → 调 LLM → 后处理（去前缀、去 reasoning 前缀）。`meta_retry_count + 1` 次尝试，LLM 返回为空、后处理为空或字数低于 `meta_min_chars`（默认 100 字）时自动重试。下限 100 字硬校验+重试，上限由 Prompt 软引导（100-180 字），不硬截断。
+*MetaDescService* 生成流程：校验 → 清洗正文 → 截取 → 渲染 Prompt → 调 LLM → 后处理（去前缀、去 reasoning 前缀）→ 结构校验。`meta_retry_count + 1` 次尝试，长度低于 `meta_min_chars`（默认 100 字）、超过 `meta_max_chars`（默认 260 字）、以“本文/本期/文章”开头、全文出现“本文介绍/围绕/汇总”等套话、结尾不是完整句子，或前 80 字未命中标题/标签关键词时自动重试，并把不合格原因追加到重试 Prompt。最后一次仍不合格时做有限修复：去掉开头套话、按句子边界压到上限内并补全句末标点。
 
 *TagService* 增强流程：校验 → 清洗 → 截取 → 加载现有标签库 → 渲染 Prompt → 调 LLM → JSON 解析 → BLOCKLIST 过滤 → 创建/复用标签 → 清空旧关系 → 写入新关系 → 更新标签计数 → 更新状态表。`tag_range` 控制标签数量（默认 4-7），代码层按上限硬截断。slug 生成：去空格 → 转小写 → 非字母数字中文替换为 `-` → 合并连续 `-`。常量 `BLOCKLIST_TAGS` 剔除描述性泛词，中文如教程/指南/经验等，英文如 tutorial/guide/api/data 等。`parseFlatTags` 兜底：LLM 返回逗号/换行分隔的文本列表时自动解析为标签数组，不报错。
 
