@@ -61,6 +61,7 @@ class MetaDescService
 
             $description = null;
             $lastDescription = null;
+            $overlongCandidate = null;
             $lastError = null;
             $metaMaxChars = max($metaMinChars, (int)($this->options->meta_max_chars ?? 260));
             $title = (string)($post['title'] ?? '');
@@ -107,15 +108,20 @@ class MetaDescService
                 }
 
                 $lastError = $violation;
+                if ($overlongCandidate === null && mb_strpos($violation, '过长') === 0) {
+                    $overlongCandidate = $description;
+                }
                 if ($attempt < $maxAttempts - 1) {
                     error_log("[LLMSEOTagMeta] Attempt {$attempt}/{$maxAttempts}: {$violation}, retrying...");
                 }
             }
 
             // 最后一次仍不合格时做有限修复：去掉开头套话、按句子边界压到上限内。
+            // 模型常见的“先过长、再改短”会丢掉最后一次候选，优先回退到第一次过长结果再裁剪。
             // 关键词未命中属于软约束，修复阶段不再因此判失败。
-            if ($lastDescription !== null) {
-                $salvaged = $this->salvageDescription($lastDescription, $metaMaxChars);
+            $candidates = array_values(array_unique(array_filter([$lastDescription, $overlongCandidate])));
+            foreach ($candidates as $candidate) {
+                $salvaged = $this->salvageDescription($candidate, $metaMaxChars);
                 $violation = $this->validateDescription(
                     $salvaged,
                     $metaMinChars,
